@@ -13,6 +13,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -87,6 +89,30 @@ _lock = threading.Lock()
 _owner_cache = {}  # (token_hash, cid) -> (username, expires_at)
 _store_cache = {"games": None, "expires_at": 0.0}
 _TITLE_ASSETS = None
+_xbl_debug_log = []
+MAX_XBL_DEBUG = 40
+
+XBL_ENDPOINT_PATHS = [
+    ("LIVEnGameDataService", "gds/"),
+    ("LIVEnGameDataServicePart", "gds/"),
+    ("LIVEnProfileService", "profile/"),
+    ("LIVEnProfileServicePart", "profile/"),
+    ("LIVEnFriendService", "friends/"),
+    ("LIVEnMessageService", "messages/"),
+    ("LIVEnNotificationsService", "notifications/"),
+    ("LIVEnNowPlayingService", "nowplaying/"),
+    ("LIVEnRichPresenceService", "presence/"),
+    ("LIVEnRewardsService", "rewards/"),
+    ("LIVEnAvatarAwardsDataService", "awards/"),
+    ("AvatarManifestService", "avatar/"),
+    ("AvatarAuthManifestService", "avatar/"),
+    ("XblXSTSService", "xsts"),
+    ("XblTicketService", "ticket"),
+    ("XblUserAccountService", "account"),
+    ("XblGamerTagService", "account"),
+    ("Passport_LIVEn", "passport"),
+    ("Passport_LIVEnWeb", "passport"),
+]
 
 TITLE_CATALOG = [
     {
@@ -97,19 +123,19 @@ TITLE_CATALOG = [
         "aliases": ["doodle jump"],
         "gameUrl": "https://store.live.net.co/games",
         "achievements": [
-            {"key": "DOJ_SPRING_SHOES_JUMPER", "name": "Spring Shoes Jumper", "gamerscore": 5, "description": "Jumped with spring shoes without falling", "icon": "ach_0.png"},
-            {"key": "DOJ_SERIAL_SPRINGER", "name": "Serial Springer", "gamerscore": 5, "description": "Jumped on 3 springs in a row", "icon": "ach_1.png"},
-            {"key": "DOJ_SUPER_SERIAL_SPRINGER", "name": "Super Serial Springer", "gamerscore": 10, "description": "Jump on 5 springs in a row", "icon": "ach_2.png"},
-            {"key": "DOJ_MONSTER_BOUNCER", "name": "Monster Bouncer", "gamerscore": 10, "description": "Jump on 10 monsters in a game", "icon": "ach_3.png"},
-            {"key": "DOJ_SUPER_MONSTER_BOUNCER", "name": "Super Monster Bouncer", "gamerscore": 20, "description": "Jump on 30 monsters in one game", "icon": "ach_4.png"},
-            {"key": "DOJ_CONFLICT_AVOIDER", "name": "Conflict Avoider", "gamerscore": 10, "description": "Jump past 10 monsters in one game", "icon": "ach_5.png"},
-            {"key": "DOJ_SUPER_CONFLICT_AVOIDER", "name": "Super Conflict Avoider", "gamerscore": 20, "description": "Jump past 30 monsters in one game", "icon": "ach_6.png"},
-            {"key": "DOJ_SHARP_SHOOTER", "name": "Sharp Shooter", "gamerscore": 10, "description": "Shoot 5 monsters in a row without missing", "icon": "ach_7.png"},
-            {"key": "DOJ_SUPER_SHARP_SHOOTER", "name": "Super Sharp Shooter", "gamerscore": 15, "description": "Shoot 10 monsters in a row without missing", "icon": "ach_8.png"},
-            {"key": "DOJ_PROPELLERHEAD", "name": "Propellerhead", "gamerscore": 10, "description": "Fly 3 propellerhats in one game", "icon": "ach_9.png"},
-            {"key": "DOJ_JETPACK_RIDER", "name": "Jetpack Rider", "gamerscore": 10, "description": "Fly 3 jetpacks in one game", "icon": "ach_10.png"},
-            {"key": "DOJ_OLD_FASHIONED_JUMPER", "name": "Old-fashioned Jumper", "gamerscore": 15, "description": "Jump past 3 jetpacks without picking them", "icon": "ach_11.png"},
-            {"key": "DOJ_UFO_ABDUCTION_SURVIVOR", "name": "UFO abduction survivor", "gamerscore": 60, "description": "Survive UFO abduction", "icon": "ach_12.png"},
+            {"xblId": 1, "key": "DOJ_SPRING_SHOES_JUMPER", "name": "Spring Shoes Jumper", "gamerscore": 5, "description": "Jumped with spring shoes without falling", "icon": "ach_0.png"},
+            {"xblId": 2, "key": "DOJ_SERIAL_SPRINGER", "name": "Serial Springer", "gamerscore": 5, "description": "Jumped on 3 springs in a row", "icon": "ach_1.png"},
+            {"xblId": 3, "key": "DOJ_SUPER_SERIAL_SPRINGER", "name": "Super Serial Springer", "gamerscore": 10, "description": "Jump on 5 springs in a row", "icon": "ach_2.png"},
+            {"xblId": 4, "key": "DOJ_MONSTER_BOUNCER", "name": "Monster Bouncer", "gamerscore": 10, "description": "Jump on 10 monsters in a game", "icon": "ach_3.png"},
+            {"xblId": 5, "key": "DOJ_SUPER_MONSTER_BOUNCER", "name": "Super Monster Bouncer", "gamerscore": 20, "description": "Jump on 30 monsters in one game", "icon": "ach_4.png"},
+            {"xblId": 6, "key": "DOJ_CONFLICT_AVOIDER", "name": "Conflict Avoider", "gamerscore": 10, "description": "Jump past 10 monsters in one game", "icon": "ach_5.png"},
+            {"xblId": 7, "key": "DOJ_SUPER_CONFLICT_AVOIDER", "name": "Super Conflict Avoider", "gamerscore": 20, "description": "Jump past 30 monsters in one game", "icon": "ach_6.png"},
+            {"xblId": 8, "key": "DOJ_SHARP_SHOOTER", "name": "Sharp Shooter", "gamerscore": 10, "description": "Shoot 5 monsters in a row without missing", "icon": "ach_7.png"},
+            {"xblId": 9, "key": "DOJ_SUPER_SHARP_SHOOTER", "name": "Super Sharp Shooter", "gamerscore": 15, "description": "Shoot 10 monsters in a row without missing", "icon": "ach_8.png"},
+            {"xblId": 10, "key": "DOJ_PROPELLERHEAD", "name": "Propellerhead", "gamerscore": 10, "description": "Fly 3 propellerhats in one game", "icon": "ach_9.png"},
+            {"xblId": 11, "key": "DOJ_JETPACK_RIDER", "name": "Jetpack Rider", "gamerscore": 10, "description": "Fly 3 jetpacks in one game", "icon": "ach_10.png"},
+            {"xblId": 12, "key": "DOJ_OLD_FASHIONED_JUMPER", "name": "Old-fashioned Jumper", "gamerscore": 15, "description": "Jump past 3 jetpacks without picking them", "icon": "ach_11.png"},
+            {"xblId": 13, "key": "DOJ_UFO_ABDUCTION_SURVIVOR", "name": "UFO abduction survivor", "gamerscore": 60, "description": "Survive UFO abduction", "icon": "ach_12.png"},
         ],
     },
 ]
@@ -414,6 +440,374 @@ def _remember_user_cid(username, cid):
     _drain_pending_sync(uname, clean_cid)
 
 
+def _record_xbl_debug(method, path, query, status, user="", preview=""):
+    entry = {
+        "ts": _now_iso(),
+        "method": _clean_str(method, 16),
+        "path": _clean_str(path, 200),
+        "query": _clean_str(query, 200),
+        "status": int(status),
+        "user": _clean_str(user, 64),
+        "preview": _clean_str(preview, 240),
+    }
+    with _lock:
+        _xbl_debug_log.append(entry)
+        if len(_xbl_debug_log) > MAX_XBL_DEBUG:
+            del _xbl_debug_log[:-MAX_XBL_DEBUG]
+
+
+def _fnv1a_32(text):
+    h = 2166136261
+    norm = (text or "").strip().lower()
+    for ch in norm:
+        h ^= ord(ch)
+        h = (h * 16777619) & 0xFFFFFFFF
+    return 1 if h == 0 else h
+
+
+def _xml_local_tag(tag):
+    if not isinstance(tag, str):
+        return ""
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _stable_xuid(user_str):
+    cid = _resolve_cid_for_user(user_str)
+    seed = cid or _clean_username(user_str) or "player"
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    val = int.from_bytes(digest[:8], "big") & 0x0000FFFFFFFFFFFF
+    return str(2533274790395904 + (val % 1000000000000))
+
+
+def build_epd_manifest_xml(user_slug, base_url):
+    u = _clean_username(user_slug) or "player"
+    base = (_clean_url(base_url) or PUBLIC_BASE_URL).rstrip("/")
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        f'<ClientManifest Timestamp="{_now_iso()}" xmlns="http://schemas.microsoft.com/Wps/2011/Nexus/ClientManifest" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
+        "  <Endpoints>",
+        '    <Endpoint Moniker="Wps.Dcs.ActivationService" BaseUri="https://devicecertificateservice.windowsphone.com/" TimeToLive="P1D"/>',
+        '    <Endpoint Moniker="WPComFamilyRoomP" BaseUri="http://www.windowsphone.com/" TimeToLive="P1D"/>',
+        '    <Endpoint Moniker="WPComLocationShareP" BaseUri="http://www.windowsphone.com/" TimeToLive="P1D"/>',
+    ]
+    for moniker, suffix in XBL_ENDPOINT_PATHS:
+        target = xml_escape(f"{base}/xbl/u/{u}/{suffix}")
+        lines.append(f'    <Endpoint Moniker="{moniker}" BaseUri="{target}" TimeToLive="P365D"/>')
+    lines.append("  </Endpoints>")
+    lines.append("</ClientManifest>")
+    return "\n".join(lines).encode("utf-8")
+
+
+def build_xsts_saml_xml(user_str):
+    tag = _clean_str(user_str, 64) or "player"
+    xuid = _stable_xuid(tag)
+    now = _now_iso()
+    exp = datetime.now(timezone.utc).replace(year=datetime.now(timezone.utc).year + 5).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assertion_id = "_" + secrets.token_hex(16)
+    esc_tag = xml_escape(tag)
+    esc_xuid = xml_escape(xuid)
+    xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+        'xmlns:a="http://www.w3.org/2005/08/addressing" '
+        'xmlns:wst="http://docs.oasis-open.org/ws-sx/ws-trust/200512" '
+        'xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/wss-200401-utility-1.0.xsd">'
+        "<s:Header><a:Action>http://docs.oasis-open.org/ws-sx/ws-trust/200512/RSTRC/IssueFinal</a:Action></s:Header>"
+        "<s:Body><wst:RequestSecurityTokenResponseCollection><wst:RequestSecurityTokenResponse>"
+        f"<wst:Lifetime><wsu:Created>{now}</wsu:Created><wsu:Expires>{exp}</wsu:Expires></wst:Lifetime>"
+        "<wst:RequestedSecurityToken>"
+        f'<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:1.0:assertion" MajorVersion="1" MinorVersion="1" AssertionID="{assertion_id}" Issuer="http://xboxlive.com" IssueInstant="{now}">'
+        f'<saml:Conditions NotBefore="{now}" NotOnOrAfter="{exp}"/>'
+        "<saml:AttributeStatement>"
+        '<saml:Subject><saml:NameIdentifier Format="urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified">'
+        f"{esc_xuid}</saml:NameIdentifier></saml:Subject>"
+        f'<saml:Attribute AttributeName="Gamertag0" AttributeNamespace="http://xboxlive.com"><saml:AttributeValue>{esc_tag}</saml:AttributeValue></saml:Attribute>'
+        f'<saml:Attribute AttributeName="Xuid0" AttributeNamespace="http://xboxlive.com"><saml:AttributeValue>{esc_xuid}</saml:AttributeValue></saml:Attribute>'
+        "</saml:AttributeStatement>"
+        "</saml:Assertion>"
+        "</wst:RequestedSecurityToken>"
+        "</wst:RequestSecurityTokenResponse></wst:RequestSecurityTokenResponseCollection></s:Body></s:Envelope>"
+    )
+    return xml.encode("utf-8")
+
+
+def _apply_generic_unlocks(cid, title_id, app_id, earned_items):
+    try:
+        tid = int(title_id or 0)
+    except Exception:
+        tid = 0
+    pid = _clean_product_id(app_id)
+    if tid <= 0 or tid > 0xFFFFFFFF:
+        if pid:
+            tid = _fnv1a_32("{" + pid + "}")
+        else:
+            return None
+
+    ach_path = os.path.join(ACHIEVEMENTS_DIR, f"{cid}_{tid}.json")
+    existing_list = _read_json(ach_path, [])
+    existing_by_key = {}
+    if isinstance(existing_list, list):
+        for ea in existing_list:
+            if isinstance(ea, dict) and ea.get("key"):
+                existing_by_key[ea["key"]] = ea
+
+    now_iso = _now_iso()
+    for item in (earned_items or []):
+        if not isinstance(item, dict):
+            continue
+        raw_key = _clean_str(str(item.get("key", "")), 64)
+        if not raw_key:
+            continue
+        norm_key = raw_key if raw_key.startswith("ACH_") else f"ACH_{raw_key}"
+        earned_dt = _clean_str(item.get("earnedDateTime"), 64) or now_iso
+        prev = existing_by_key.get(norm_key)
+        if prev:
+            prev["isEarned"] = True
+            prev["earnedOnline"] = True
+            if not prev.get("earnedDateTime"):
+                prev["earnedDateTime"] = earned_dt
+        else:
+            existing_by_key[norm_key] = {
+                "key": norm_key,
+                "name": f"Achievement {raw_key}",
+                "description": "Unlocked on Windows Phone",
+                "howToEarn": "",
+                "gamerscore": 10,
+                "isEarned": True,
+                "earnedDateTime": earned_dt,
+                "earnedOnline": True,
+                "displayBeforeEarned": True,
+                "pictureUrl": "",
+                "gameName": "",
+            }
+
+    cleaned = list(existing_by_key.values())[:MAX_ACHIEVEMENTS]
+    earned_count = sum(1 for a in cleaned if a.get("isEarned"))
+    total_gs = sum(max(0, int(a.get("gamerscore") or 0)) for a in cleaned if a.get("isEarned"))
+    possible_gs = sum(max(0, int(a.get("gamerscore") or 0)) for a in cleaned)
+
+    games_path = os.path.join(GAMES_DIR, f"{cid}.json")
+    existing_games = _read_json(games_path, [])
+    if not isinstance(existing_games, list):
+        existing_games = []
+
+    match_hashes = {tid}
+    if pid:
+        match_hashes.add(_fnv1a_32(pid))
+        match_hashes.add(_fnv1a_32("{" + pid + "}"))
+
+    matched_name = ""
+    matched_image = ""
+    prev_lp = ""
+    filtered = []
+    for g in existing_games:
+        if not isinstance(g, dict):
+            continue
+        try:
+            gid = int(g.get("id", 0))
+        except Exception:
+            gid = 0
+        g_pid = _clean_product_id(g.get("appId", ""))
+        if gid in match_hashes or (pid and g_pid == pid):
+            if not matched_name and g.get("name"):
+                matched_name = _clean_str(g.get("name"), 120)
+            if not matched_image and g.get("imageUrl"):
+                matched_image = _clean_url(g.get("imageUrl"))
+            lp = _clean_str(g.get("lastPlayed"), 64)
+            if lp and lp > prev_lp:
+                prev_lp = lp
+            continue
+        filtered.append(g)
+
+    game_name = matched_name or f"Xbox Game {tid}"
+    for a in cleaned:
+        if not a.get("gameName"):
+            a["gameName"] = game_name
+    _atomic_write_json(ach_path, cleaned)
+
+    merged_game = {
+        "id": tid,
+        "name": game_name,
+        "type": 0,
+        "imageUrl": matched_image,
+        "gameUrl": "https://store.live.net.co/games",
+        "lastPlayed": now_iso if now_iso >= prev_lp else prev_lp,
+        "achievementsEarned": earned_count,
+        "totalAchievements": len(cleaned),
+        "gamerscore": total_gs,
+        "totalPossibleGamerscore": possible_gs,
+    }
+    if pid:
+        merged_game["appId"] = pid
+    filtered.insert(0, merged_game)
+    _atomic_write_json(games_path, filtered[:MAX_GAMES])
+
+    return {
+        "ok": True,
+        "cid": cid,
+        "titleId": tid,
+        "achievementsEarned": earned_count,
+        "totalAchievements": len(cleaned),
+        "gamerscore": total_gs,
+        "totalPossibleGamerscore": possible_gs,
+    }
+
+
+def handle_xbl_grant_achievements(user_str, xml_bytes, base_url):
+    game_id = 0
+    app_id = ""
+    earned_raw = []
+    try:
+        root = ET.fromstring((xml_bytes or b"").decode("utf-8", errors="replace").strip())
+        for elem in root.iter():
+            tag = _xml_local_tag(elem.tag)
+            if tag == "GameId" and elem.text:
+                try:
+                    game_id = int(elem.text.strip())
+                except Exception:
+                    pass
+            elif tag == "AppId" and elem.text:
+                app_id = _clean_product_id(elem.text)
+            elif tag == "AchievementEarned":
+                key_val = ""
+                dt_val = ""
+                for child in elem:
+                    ctag = _xml_local_tag(child.tag)
+                    if ctag == "Key" and child.text:
+                        key_val = child.text.strip()
+                    elif ctag == "EarnedDateTime" and child.text:
+                        dt_val = child.text.strip()
+                if key_val:
+                    earned_raw.append({"key": key_val, "earnedDateTime": dt_val})
+    except Exception:
+        return b'<GrantAchievementsResponse xmlns="http://schemas.datacontract.org/2004/07/GDS.Contracts"/>', "bad_xml"
+
+    entry = _find_catalog(title_id=game_id, product_id=app_id)
+    if entry:
+        by_xbl = {str(a.get("xblId")): a["key"] for a in entry["achievements"] if a.get("xblId") is not None}
+        valid_keys = {a["key"] for a in entry["achievements"]}
+        mapped_keys = []
+        for item in earned_raw:
+            k = item["key"]
+            if k in valid_keys:
+                mapped_keys.append(k)
+            elif k in by_xbl:
+                mapped_keys.append(by_xbl[k])
+        if mapped_keys:
+            sync_game_unlocks(user_str, entry["titleId"], entry["productId"], mapped_keys, base_url)
+        summary = f"catalog:{entry['slug']} keys={mapped_keys}"
+    else:
+        cid = _resolve_cid_for_user(user_str)
+        if cid:
+            res = _apply_generic_unlocks(cid, game_id, app_id, earned_raw)
+            summary = f"generic:{cid} tid={res['titleId'] if res else 0} keys={len(earned_raw)}"
+        else:
+            uname = _clean_username(user_str)
+            if uname:
+                tid = game_id if (0 < game_id <= 0xFFFFFFFF) else (_fnv1a_32("{" + app_id + "}") if app_id else 0)
+                if tid:
+                    path = os.path.join(PENDING_SYNC_DIR, f"{uname}.json")
+                    with _lock:
+                        saved = _read_json(path, {})
+                        if not isinstance(saved, dict):
+                            saved = {}
+                        entries = saved.get("entries")
+                        if not isinstance(entries, dict):
+                            entries = {}
+                        tid_str = str(tid)
+                        prev_item = entries.get(tid_str) if isinstance(entries.get(tid_str), dict) else {}
+                        prev_list = prev_item.get("genericItems") if isinstance(prev_item.get("genericItems"), list) else []
+                        by_k = {str(x.get("key")): x for x in prev_list if isinstance(x, dict) and x.get("key")}
+                        for item in earned_raw:
+                            by_k[str(item["key"])] = item
+                        entries[tid_str] = {
+                            "generic": True,
+                            "titleId": tid,
+                            "productId": app_id,
+                            "genericItems": list(by_k.values()),
+                            "baseUrl": (_clean_url(base_url) or PUBLIC_BASE_URL).rstrip("/"),
+                            "updatedAt": _now_iso(),
+                        }
+                        _atomic_write_json(path, {"entries": entries})
+            summary = f"generic_queued:{user_str} tid={game_id} app={app_id} keys={len(earned_raw)}"
+
+    return b'<GrantAchievementsResponse xmlns="http://schemas.datacontract.org/2004/07/GDS.Contracts"/>', summary
+
+
+def build_xbl_achievements_xml(user_str, game_id, base_url):
+    base = (_clean_url(base_url) or PUBLIC_BASE_URL).rstrip("/")
+    try:
+        tid = int(game_id or 0)
+    except Exception:
+        tid = 0
+    cid = _resolve_cid_for_user(user_str)
+    entry = _find_catalog(title_id=tid)
+
+    rows = []
+    if cid and tid:
+        rows = get_achievements_data(cid, tid).get("achievements") or []
+    if not rows and entry:
+        for a in entry["achievements"]:
+            rows.append({
+                "key": a["key"],
+                "name": a["name"],
+                "description": a["description"],
+                "howToEarn": a["description"],
+                "gamerscore": a["gamerscore"],
+                "isEarned": False,
+                "earnedDateTime": "",
+                "earnedOnline": False,
+                "displayBeforeEarned": True,
+                "pictureUrl": f"{base}/title-art/{entry['slug']}/locked.png",
+            })
+
+    xbl_id_by_key = {a["key"]: a["xblId"] for a in (entry["achievements"] if entry else []) if a.get("xblId") is not None}
+    parts = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<AchievementsResult xmlns="http://schemas.datacontract.org/2004/07/GDS.Contracts" xmlns:i="http://www.w3.org/2001/XMLSchema-instance">',
+        "  <Achievements>",
+    ]
+    for a in rows:
+        key_out = str(xbl_id_by_key.get(a.get("key", ""), a.get("key", "")))
+        earned = "true" if a.get("isEarned") else "false"
+        online = "true" if a.get("earnedOnline") else "false"
+        disp = "true" if a.get("displayBeforeEarned", True) else "false"
+        dt = xml_escape(_clean_str(a.get("earnedDateTime"), 64))
+        parts.append("    <Achievement>")
+        parts.append(f"      <Key>{xml_escape(key_out)}</Key>")
+        parts.append(f"      <Name>{xml_escape(_clean_str(a.get('name'), 120))}</Name>")
+        parts.append(f"      <Description>{xml_escape(_clean_str(a.get('description'), 400))}</Description>")
+        parts.append(f"      <HowToEarn>{xml_escape(_clean_str(a.get('howToEarn'), 400))}</HowToEarn>")
+        parts.append(f"      <Gamerscore>{int(a.get('gamerscore') or 0)}</Gamerscore>")
+        parts.append(f"      <IsEarned>{earned}</IsEarned>")
+        parts.append(f"      <EarnedDateTime>{dt}</EarnedDateTime>")
+        parts.append(f"      <EarnedOnline>{online}</EarnedOnline>")
+        parts.append(f"      <DisplayBeforeEarned>{disp}</DisplayBeforeEarned>")
+        parts.append(f"      <PictureUrl>{xml_escape(_clean_url(a.get('pictureUrl')))}</PictureUrl>")
+        parts.append("    </Achievement>")
+    parts.append("  </Achievements>")
+    parts.append("</AchievementsResult>")
+    return "\n".join(parts).encode("utf-8")
+
+
+def build_xbl_profile_xml(user_str):
+    tag = _clean_str(user_str, 64) or "player"
+    cid = _resolve_cid_for_user(tag)
+    gs = 0
+    if cid:
+        gs = int(get_profile_data(cid).get("gamerscore") or 0)
+    esc_tag = xml_escape(tag)
+    xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        "<ProfileEx><ProfileProperties><items>"
+        f"<item><ProfileProperty>GamerTag</ProfileProperty><anyType>{esc_tag}</anyType></item>"
+        f"<item><ProfileProperty>GamerScore</ProfileProperty><anyType>{gs}</anyType></item>"
+        "<item><ProfileProperty>MembershipLevel</ProfileProperty><anyType>Gold</anyType></item>"
+        "</items></ProfileProperties></ProfileEx>"
+    )
+    return xml.encode("utf-8")
+
+
 def _drain_pending_sync(uname, cid):
     path = os.path.join(PENDING_SYNC_DIR, f"{uname}.json")
     if not os.path.isfile(path):
@@ -425,7 +819,16 @@ def _drain_pending_sync(uname, cid):
     entries = data.get("entries")
     if isinstance(entries, dict):
         for item in entries.values():
-            if isinstance(item, dict):
+            if not isinstance(item, dict):
+                continue
+            if item.get("generic"):
+                _apply_generic_unlocks(
+                    cid,
+                    item.get("titleId", 0),
+                    item.get("productId", ""),
+                    item.get("genericItems") or [],
+                )
+            else:
                 _apply_game_unlocks(
                     cid,
                     item.get("titleId", 0),
@@ -1139,6 +1542,7 @@ def update_games_data(cid, payload):
     existing_list = _read_json(path, [])
     existing_by_id = {}
     existing_by_name = {}
+    existing_by_apphash = {}
     if isinstance(existing_list, list):
         for eg in existing_list:
             if not isinstance(eg, dict):
@@ -1152,6 +1556,10 @@ def update_games_data(cid, payload):
             eg_name = _clean_str(eg.get("name"), 120).lower()
             if eg_name:
                 existing_by_name[eg_name] = eg
+            eg_pid = _clean_product_id(eg.get("appId", ""))
+            if eg_pid:
+                existing_by_apphash[_fnv1a_32(eg_pid)] = eg
+                existing_by_apphash[_fnv1a_32("{" + eg_pid + "}")] = eg
 
     cleaned = []
     seen = set()
@@ -1165,9 +1573,19 @@ def update_games_data(cid, payload):
             g["name"] = catalog["name"]
             if not g["imageUrl"]:
                 g["imageUrl"] = f"{PUBLIC_BASE_URL}/title-art/{catalog['slug']}/box.png"
+        prev = existing_by_id.get(g["id"]) or existing_by_apphash.get(g["id"]) or existing_by_name.get(g["name"].lower())
+        if prev and not catalog:
+            prev_pid = _clean_product_id(prev.get("appId", ""))
+            if prev_pid and prev.get("id"):
+                try:
+                    prev_tid = int(prev["id"])
+                    if prev_tid > 0:
+                        g["id"] = prev_tid
+                        g["appId"] = prev_pid
+                except Exception:
+                    pass
         if g["id"] in seen:
             continue
-        prev = existing_by_id.get(g["id"]) or existing_by_name.get(g["name"].lower())
         if prev:
             if g["gamerscore"] == 0 and g["totalAchievements"] == 0:
                 g["achievementsEarned"] = max(0, int(prev.get("achievementsEarned") or 0))
@@ -1189,6 +1607,9 @@ def update_games_data(cid, payload):
             g = _sanitize_game(eg)
             if not g or g["id"] in seen:
                 continue
+            eg_pid = _clean_product_id(eg.get("appId", ""))
+            if eg_pid:
+                g["appId"] = eg_pid
             if g["totalAchievements"] > 0 or g["achievementsEarned"] > 0:
                 seen.add(g["id"])
                 cleaned.append(g)
@@ -1364,10 +1785,102 @@ if HAS_FLASK:
         return jsonify({
             "ok": True,
             "service": "games-backend",
-            "version": 8,
+            "version": 9,
             "oneLiveConfigured": _oauth_enabled(),
             "sonaAppId": SONA_APP_ID,
         })
+
+    @bp.route("/xbl/debug", methods=["GET"])
+    def xbl_debug_route():
+        with _lock:
+            events = list(_xbl_debug_log)
+        return jsonify({"count": len(events), "events": events})
+
+    @bp.route("/epd/manifest", methods=["GET", "POST", "OPTIONS"])
+    def epd_manifest_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        user = request.args.get("u", "") or "player"
+        base_url = _infer_base_url(request.headers, "") or PUBLIC_BASE_URL
+        body = build_epd_manifest_xml(user, base_url)
+        _record_xbl_debug(request.method, "/epd/manifest", request.query_string.decode("utf-8", errors="ignore"), 200, user, "manifest")
+        resp = make_response(body)
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/xsts", methods=["GET", "POST", "OPTIONS"])
+    @bp.route("/xbl/u/<user>/ticket", methods=["GET", "POST", "OPTIONS"])
+    @bp.route("/xbl/u/<user>/passport", methods=["GET", "POST", "OPTIONS"])
+    def xbl_xsts_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        body = build_xsts_saml_xml(user)
+        _record_xbl_debug(request.method, request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "saml_assertion")
+        resp = make_response(body)
+        resp.headers["Content-Type"] = "application/soap+xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/gds/GrantAchievements", methods=["POST", "OPTIONS"])
+    def xbl_grant_achievements_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        base_url = _infer_base_url(request.headers, "") or PUBLIC_BASE_URL
+        xml_bytes = request.get_data(cache=False, as_text=False)
+        resp_body, summary = handle_xbl_grant_achievements(user, xml_bytes, base_url)
+        _record_xbl_debug("POST", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, summary)
+        resp = make_response(resp_body)
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/gds/achievements", methods=["GET", "OPTIONS"])
+    def xbl_get_achievements_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        base_url = _infer_base_url(request.headers, "") or PUBLIC_BASE_URL
+        gid = request.args.get("gameId", "") or request.args.get("gameid", "")
+        resp_body = build_xbl_achievements_xml(user, gid, base_url)
+        _record_xbl_debug("GET", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, f"gameId={gid}")
+        resp = make_response(resp_body)
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/gds/GameResult", methods=["POST", "OPTIONS"])
+    def xbl_game_result_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        _record_xbl_debug("POST", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "gameresult")
+        resp = make_response(b'<GameResultResponse xmlns="http://schemas.datacontract.org/2004/07/Wgx.Services.Gds.BusinessObjects"/>')
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/profile/profile", methods=["GET", "OPTIONS"])
+    @bp.route("/xbl/u/<user>/profile", methods=["GET", "OPTIONS"])
+    def xbl_profile_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        body = build_xbl_profile_xml(user)
+        _record_xbl_debug("GET", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "profile")
+        resp = make_response(body)
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/<path:subpath>", methods=["GET", "POST", "PUT", "OPTIONS"])
+    def xbl_catchall_route(user, subpath):
+        if request.method == "OPTIONS":
+            return "", 204
+        raw = request.get_data(cache=False, as_text=False) if request.method in ("POST", "PUT") else b""
+        preview = raw[:160].decode("utf-8", errors="replace") if raw else "ok"
+        _record_xbl_debug(request.method, request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, preview)
+        resp = make_response(b"<Response/>")
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @bp.route("/title-art/<slug>/<asset>", methods=["GET"])
     def title_art_route(slug, asset):
@@ -1723,7 +2236,49 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8") if os.path.isfile(full) else self._send_json(200, {"ok": True})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 8, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 9, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+
+        if path == "/xbl/debug" and method == "GET":
+            with _lock:
+                events = list(_xbl_debug_log)
+            return self._send_json(200, {"count": len(events), "events": events})
+
+        if path == "/epd/manifest" and method in ("GET", "POST"):
+            user = (query.get("u") or ["player"])[0]
+            base_url = _infer_base_url(hdrs, "") or PUBLIC_BASE_URL
+            body = build_epd_manifest_xml(user, base_url)
+            _record_xbl_debug(method, path, parsed.query, 200, user, "manifest")
+            return self._send_bytes(200, body, "application/xml; charset=utf-8")
+
+        m_xbl = re.match(r"^/xbl/u/([^/]+)/(.+)$", path)
+        if m_xbl:
+            xuser = urllib.parse.unquote(m_xbl.group(1))
+            sub = m_xbl.group(2).strip("/")
+            base_url = _infer_base_url(hdrs, "") or PUBLIC_BASE_URL
+            if sub in ("xsts", "ticket", "passport") and method in ("GET", "POST"):
+                body = build_xsts_saml_xml(xuser)
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, "saml_assertion")
+                return self._send_bytes(200, body, "application/soap+xml; charset=utf-8")
+            if sub == "gds/GrantAchievements" and method == "POST":
+                resp_body, summary = handle_xbl_grant_achievements(xuser, self._read_body(), base_url)
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, summary)
+                return self._send_bytes(200, resp_body, "application/xml; charset=utf-8")
+            if sub == "gds/achievements" and method == "GET":
+                gid = (query.get("gameId") or query.get("gameid") or [""])[0]
+                resp_body = build_xbl_achievements_xml(xuser, gid, base_url)
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, f"gameId={gid}")
+                return self._send_bytes(200, resp_body, "application/xml; charset=utf-8")
+            if sub == "gds/GameResult" and method == "POST":
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, "gameresult")
+                return self._send_bytes(200, b'<GameResultResponse xmlns="http://schemas.datacontract.org/2004/07/Wgx.Services.Gds.BusinessObjects"/>', "application/xml; charset=utf-8")
+            if sub in ("profile/profile", "profile") and method == "GET":
+                body = build_xbl_profile_xml(xuser)
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, "profile")
+                return self._send_bytes(200, body, "application/xml; charset=utf-8")
+            raw = self._read_body() if method in ("POST", "PUT") else b""
+            preview = raw[:160].decode("utf-8", errors="replace") if raw else "ok"
+            _record_xbl_debug(method, path, parsed.query, 200, xuser, preview)
+            return self._send_bytes(200, b"<Response/>", "application/xml; charset=utf-8")
 
         m = re.match(r"^/title-art/([^/]+)/([^/]+)$", path)
         if m and method == "GET":
