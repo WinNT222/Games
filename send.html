@@ -2,77 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Send Avatar to Phone &middot; OneLive Games</title>
-<style>
-body{max-width:36rem;margin:5vh auto;padding:0 18px;font:17px/1.5 "Segoe UI",sans-serif;color:#222;background:#f7f7f7}
-main{background:#fff;padding:28px;border-top:4px solid #107c10;box-shadow:0 1px 4px rgba(0,0,0,.08)}
-h1{font-weight:400;margin:0 0 8px}
-textarea{width:100%;box-sizing:border-box;height:140px;font:13px monospace;padding:10px;border:1px solid #ccc;margin:10px 0}
-input[type=file]{margin:8px 0}
-button{font:inherit;color:#fff;background:#107c10;border:0;padding:10px 20px;cursor:pointer}
-button:disabled{background:#777}
-#result{display:none;margin-top:18px;padding:16px;background:#eef7ee;border-left:4px solid #107c10;text-align:center}
-#code{font:600 40px/1.2 "Segoe UI",monospace;letter-spacing:6px;color:#107c10;margin:6px 0}
-#err{color:#b00020;margin-top:10px}
-</style>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="0;url=/#code">
+<title>send code · xbox games</title>
+<script>location.replace("/#code");</script>
 </head>
-<body>
-<main>
-<h1>Send avatar to phone</h1>
-<p>Pick a 360sona <code>.txt</code> / <code>.bin</code> file or paste your exported sona code below to get a 6-character code for Windows Phone 8.1 Games.</p>
-<input id="file" type="file" accept=".txt,.bin,.json">
-<textarea id="text" placeholder="Paste 360sona avatar code or 1336-char manifest here..."></textarea>
-<button id="go">Get 6-character code</button>
-<div id="err"></div>
-<div id="result">
-  <div>Type this code into Games &rarr; <strong>360sona</strong> &rarr; <strong>save</strong>:</div>
-  <div id="code"></div>
-  <div>Expires in 15 minutes.</div>
-</div>
-</main>
-<script>
-const fileEl = document.getElementById("file");
-const textEl = document.getElementById("text");
-const btn = document.getElementById("go");
-const errEl = document.getElementById("err");
-const resEl = document.getElementById("result");
-const codeEl = document.getElementById("code");
-let fileBytes = null;
-
-fileEl.addEventListener("change", async () => {
-  errEl.textContent = "";
-  const f = fileEl.files && fileEl.files[0];
-  if (!f) { fileBytes = null; return; }
-  fileBytes = new Uint8Array(await f.arrayBuffer());
-  if (f.size === 1000) {
-    textEl.value = "(Loaded 1000-byte binary: " + f.name + ")";
-  } else {
-    textEl.value = new TextDecoder("utf-8").decode(fileBytes);
-  }
-});
-
-btn.addEventListener("click", async () => {
-  errEl.textContent = "";
-  resEl.style.display = "none";
-  btn.disabled = true;
-  try {
-    const payload = (fileBytes && fileBytes.length === 1000) ? fileBytes : textEl.value;
-    const resp = await fetch("/code", {
-      method: "POST",
-      headers: { "Content-Type": (fileBytes && fileBytes.length === 1000) ? "application/octet-stream" : "text/plain; charset=utf-8" },
-      body: payload
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || "Could not create code");
-    codeEl.textContent = data.code;
-    resEl.style.display = "block";
-  } catch (e) {
-    errEl.textContent = e.message;
-  } finally {
-    btn.disabled = false;
-  }
-});
-</script>
+<body style="background:#000;color:#fff;font-family:'Segoe WP','Segoe UI',sans-serif;padding:28px">
+<a href="/#code" style="color:#107C10">open send code</a>
 </body>
 </html>

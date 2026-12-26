@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Drop-in Flask Blueprint (and standalone HTTP server) for WP8.1 Xbox Games Hub.
 
-Usage inside an existing Flask app (e.g. rewired.ws):
+Usage inside an existing Flask app:
     from games_backend import bp as games_bp
     app.register_blueprint(games_bp)
 
-Standalone usage:
+Standalone usage (Railway / local):
     python games_backend.py
-    gunicorn games_backend:app
+    gunicorn --workers 1 --threads 8 games_backend:app
 """
 
 import base64
 import hashlib
-import html as html_lib
 import json
 import os
 import re
@@ -26,7 +25,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
-    from flask import Blueprint, Flask, Response, jsonify, make_response, request, send_from_directory
+    from flask import Blueprint, Flask, Response, jsonify, make_response, redirect, request, send_from_directory
     HAS_FLASK = True
 except ImportError:
     HAS_FLASK = False
@@ -37,11 +36,14 @@ DATA_DIR = os.environ.get("DATA_DIR") or (
     "/data" if os.path.isdir("/data") else os.path.join(BASE_DIR, "data", "games_hub")
 )
 ONELIVE_ME_URL = os.environ.get("ONELIVE_ME_URL", "https://sup.live.net.co/api/me")
+ONELIVE_AUTH_URL = os.environ.get("ONELIVE_AUTH_URL", "https://id.live.net.co/connect/authorize")
+ONELIVE_TOKEN_URL = os.environ.get("ONELIVE_TOKEN_URL", "https://id.live.net.co/connect/token")
 ONELIVE_CLIENT_ID = os.environ.get("ONELIVE_CLIENT_ID", "oli_851c2b210e8ae5ca14464d49056f5841")
+ONELIVE_WEB_CLIENT_ID = os.environ.get("ONELIVE_WEB_CLIENT_ID", "").strip()
+ONELIVE_WEB_CLIENT_SECRET = os.environ.get("ONELIVE_WEB_CLIENT_SECRET", "").strip()
+ONELIVE_WEB_REDIRECT_URI = os.environ.get("ONELIVE_WEB_REDIRECT_URI", "").strip()
 ONELIVE_USER_AGENT = os.environ.get("ONELIVE_USER_AGENT", "OneLiveGames/1.0")
-ZINC_API_BASE = os.environ.get("ZINC_API_BASE", "https://zinc.onelive.me/v1").rstrip("/")
-ZINC_API_KEY = os.environ.get("ZINC_API_KEY", "").strip()
-LIVE_STORE_GAMES_URL = "https://store.live.net.co/games"
+SONA_BUILD_URL = "https://360sona.com/sona/v1/avatar/build"
 
 MANIFESTS_DIR = os.path.join(DATA_DIR, "manifests")
 PROFILES_DIR = os.path.join(DATA_DIR, "profiles")
@@ -49,85 +51,60 @@ GAMES_DIR = os.path.join(DATA_DIR, "games")
 ACHIEVEMENTS_DIR = os.path.join(DATA_DIR, "achievements")
 HIDDEN_DIR = os.path.join(DATA_DIR, "hidden")
 BLOCKS_DIR = os.path.join(DATA_DIR, "blocks")
+CODES_DIR = os.path.join(DATA_DIR, "codes")
+PAIRS_DIR = os.path.join(DATA_DIR, "pairs")
+SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 
-for _d in (MANIFESTS_DIR, PROFILES_DIR, GAMES_DIR, ACHIEVEMENTS_DIR, HIDDEN_DIR, BLOCKS_DIR):
+for _d in (
+    MANIFESTS_DIR,
+    PROFILES_DIR,
+    GAMES_DIR,
+    ACHIEVEMENTS_DIR,
+    HIDDEN_DIR,
+    BLOCKS_DIR,
+    CODES_DIR,
+    PAIRS_DIR,
+    SESSIONS_DIR,
+):
     os.makedirs(_d, exist_ok=True)
 
 CID_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
 HEX_2000_RE = re.compile(r"^[0-9a-fA-F]{2000}$")
 CODE_RE = re.compile(r"^[A-Z0-9]{6}$")
+TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
+GUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+HEIGHT_RE = re.compile(r"height\s+([+-]?\d+(?:\.\d+)?)", re.I)
+WEIGHT_RE = re.compile(r"weight\s+([+-]?\d+(?:\.\d+)?)", re.I)
+
+COLOUR_MAP = [
+    ("face paint 2", "facialFeature2"),
+    ("face paint", "facialFeature"),
+    ("eye shadow", "eyeShadow"),
+    ("facial hair", "facialHair"),
+    ("eyebrows", "eyebrows"),
+    ("skin", "skin"),
+    ("hair", "hair"),
+    ("mouth", "mouth"),
+    ("eyes", "eyes"),
+]
+
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 MAX_MANIFEST_INPUT = 512 * 1024
 CODE_TTL = 900
-MAX_CODES = 500
+PAIR_TTL = 900
+SESSION_TTL = 7 * 24 * 3600
 OWNER_CACHE_TTL = 60
-SPOTLIGHT_TTL = 900
 MAX_LIST_ITEMS = 500
 MAX_GAMES = 200
 MAX_ACHIEVEMENTS = 200
 
 _lock = threading.Lock()
-_codes = {}       # code -> (bytes, expires_at)
-_owner_cache = {} # (token_hash, cid) -> expires_at
-_spotlight_cache = {"tiles": None, "expires_at": 0.0}
-
-OFFLINE_SPOTLIGHT_TILES = [
-    {
-        "title": "Bejeweled LIVE",
-        "subtitle": "Live Store",
-        "imageUrl": "https://cdn.store.live.net.co/icons/df79e03d6e13ba6a068f32d20d4f09df.png",
-        "targetUrl": "https://store.live.net.co/game/142",
-    },
-    {
-        "title": "Minecraft Pocket Edition",
-        "subtitle": "Live Store",
-        "imageUrl": "https://legacy.livestore.cdns.onelive.me/images/MinecraftPE.png",
-        "targetUrl": "https://store.live.net.co/game/44",
-    },
-    {
-        "title": "Sonic Dash",
-        "subtitle": "Live Store",
-        "imageUrl": "https://legacy.livestore.cdns.onelive.me/images/SonicDash.png",
-        "targetUrl": "https://store.live.net.co/game/32",
-    },
-    {
-        "title": "Where's My Perry?",
-        "subtitle": "Live Store",
-        "imageUrl": "https://legacy.livestore.cdns.onelive.me/images/WheresMyPerry.png",
-        "targetUrl": "https://store.live.net.co/game/31",
-    },
-    {
-        "title": "Shuffle Party",
-        "subtitle": "Live Store",
-        "imageUrl": "https://legacy.livestore.cdns.onelive.me/images/ShuffleParty.png",
-        "targetUrl": "https://store.live.net.co/game/42",
-    },
-    {
-        "title": "Sonic 4 Episode 1",
-        "subtitle": "Live Store",
-        "imageUrl": "https://legacy.livestore.cdns.onelive.me/images/Sonic4Ep1.png",
-        "targetUrl": "https://store.live.net.co/game/50",
-    },
-]
+_owner_cache = {}  # (token_hash, cid) -> (username, expires_at)
 
 _SEND_FALLBACK_HTML = """<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Send 360sona avatar</title></head>
-<body style="font-family:sans-serif;background:#111;color:#fff;max-width:520px;margin:40px auto;padding:0 16px">
-<h2>Send 360sona avatar to WP8.1</h2>
-<p>Paste a 360sona code or upload a .txt / .bin file to get a 6-character code.</p>
-<input type="file" id="f" accept=".txt,.bin"><br><br>
-<textarea id="t" rows="8" style="width:100%"></textarea><br><br>
-<button id="go">Get 6-character code</button>
-<pre id="out" style="font-size:20px;color:#4f4"></pre>
-<script>
-document.getElementById('f').onchange=async e=>{if(e.target.files[0])document.getElementById('t').value=await e.target.files[0].text();};
-document.getElementById('go').onclick=async()=>{
-  const r=await fetch('/code',{method:'POST',headers:{'Content-Type':'text/plain'},body:document.getElementById('t').value});
-  const j=await r.json().catch(()=>({}));
-  document.getElementById('out').textContent=r.ok?('Code: '+j.code+' (15 min)'):('Error: '+(j.error||r.status));
-};
-</script></body></html>"""
+<html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/#code">
+<title>avatar</title></head><body style="background:#000;color:#fff;font-family:'Segoe UI',sans-serif;padding:24px">
+<a href="/#code" style="color:#107C10">open send code</a></body></html>"""
 
 
 def _now_iso():
@@ -177,13 +154,12 @@ def _read_json(path, default):
         return default
 
 
-def _prune_codes_locked(now):
-    expired = [k for k, (_, exp) in _codes.items() if exp <= now]
-    for k in expired:
-        del _codes[k]
-    expired_auth = [k for k, exp in _owner_cache.items() if exp <= now]
-    for k in expired_auth:
-        del _owner_cache[k]
+def _safe_remove(path):
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except Exception:
+        pass
 
 
 def _extract_param(raw, name):
@@ -200,8 +176,77 @@ def _extract_param(raw, name):
     return None
 
 
-def extract_manifest_bytes(raw_bytes):
-    """Accept raw 1000-byte manifest, JSON {manifest/b64}, hex2000, base64, or 360sona code."""
+def _parse_shopping_list(text):
+    items = []
+    seen = set()
+    for match in GUID_RE.finditer(text or ""):
+        gid = match.group(0).lower()
+        if gid not in seen:
+            seen.add(gid)
+            items.append(gid)
+    if not items:
+        return None
+
+    payload = {"gender": "male", "items": items}
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        low = line.lower()
+        if low.startswith("body:"):
+            if "female" in low:
+                payload["gender"] = "female"
+            elif "male" in low:
+                payload["gender"] = "male"
+            hm = HEIGHT_RE.search(line)
+            if hm:
+                payload["height"] = float(hm.group(1))
+            wm = WEIGHT_RE.search(line)
+            if wm:
+                payload["weight"] = float(wm.group(1))
+        elif low.startswith("colours:") or low.startswith("colors:"):
+            colours = {}
+            for label, key in COLOUR_MAP:
+                cm = re.search(
+                    r"(?:^|[,;:\n])\s*" + re.escape(label) + r"\s+(#[0-9a-fA-F]{6})\b",
+                    line,
+                    re.I,
+                )
+                if cm:
+                    colours[key] = cm.group(1).lower()
+            if colours:
+                payload["colours"] = colours
+    return payload
+
+
+def _build_from_shopping_list(text):
+    payload = _parse_shopping_list(text)
+    if not payload:
+        return None
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        SONA_BUILD_URL,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": ONELIVE_USER_AGENT,
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    manifest_val = data.get("manifest") if isinstance(data, dict) else None
+    if not isinstance(manifest_val, str) or not manifest_val.strip():
+        return None
+    return extract_manifest_bytes(manifest_val.encode("utf-8"), allow_shopping_list=False)
+
+
+def extract_manifest_bytes(raw_bytes, allow_shopping_list=True):
+    """Accept raw 1000-byte manifest, JSON {manifest/b64}, hex2000, base64, sona code, or shopping list."""
     if not raw_bytes or len(raw_bytes) > MAX_MANIFEST_INPUT:
         return None
     if len(raw_bytes) == 1000 and raw_bytes[:4] == b"\x00\x00\x00\x00":
@@ -247,30 +292,32 @@ def extract_manifest_bytes(raw_bytes):
         return raw if len(raw) == 1000 and raw[:4] == b"\x00\x00\x00\x00" else None
 
     b64 = re.sub(r'[\s"\']+', "", candidate).replace("-", "+").replace("_", "/")
-    if not b64:
-        return None
-    mod = len(b64) % 4
-    if mod == 2:
-        b64 += "=="
-    elif mod == 3:
-        b64 += "="
-    elif mod == 1:
-        return None
+    if b64:
+        mod = len(b64) % 4
+        if mod == 2:
+            b64 += "=="
+        elif mod == 3:
+            b64 += "="
+        elif mod == 1:
+            b64 = ""
+        if b64:
+            try:
+                decoded = base64.b64decode(b64, validate=True)
+                if len(decoded) == 1000 and decoded[:4] == b"\x00\x00\x00\x00":
+                    return decoded
+            except Exception:
+                pass
 
-    try:
-        decoded = base64.b64decode(b64, validate=True)
-    except Exception:
-        return None
-    if len(decoded) == 1000 and decoded[:4] == b"\x00\x00\x00\x00":
-        return decoded
+    if allow_shopping_list and GUID_RE.search(text):
+        return _build_from_shopping_list(text)
     return None
 
 
-def verify_owner_headers(cid, headers):
-    """Verify One Live ownership by calling https://sup.live.net.co/api/me with all required headers."""
+def verify_owner_profile(cid, headers):
+    """Verify One Live ownership via https://sup.live.net.co/api/me. Returns (ok, username)."""
     cid = _clean_cid(cid)
     if not cid:
-        return False
+        return False, ""
 
     lower_headers = {k.lower(): v for k, v in (headers or {}).items() if isinstance(v, str)}
     auth = lower_headers.get("authorization", "").strip()
@@ -278,18 +325,21 @@ def verify_owner_headers(cid, headers):
     client_id = lower_headers.get("x-onelive-client-id", "").strip() or ONELIVE_CLIENT_ID
 
     if not auth.lower().startswith("bearer ") or len(api_key) < 8:
-        return False
+        return False, ""
 
     token = auth[7:].strip()
     if not token:
-        return False
+        return False, ""
 
     token_hash = hashlib.sha256(f"{token}:{api_key}:{client_id}".encode("utf-8")).hexdigest()
     now = time.time()
     with _lock:
-        exp = _owner_cache.get((token_hash, cid))
-        if exp and exp > now:
-            return True
+        expired = [k for k, (_, exp) in _owner_cache.items() if exp <= now]
+        for k in expired:
+            del _owner_cache[k]
+        cached = _owner_cache.get((token_hash, cid))
+        if cached and cached[1] > now:
+            return True, cached[0]
 
     req = urllib.request.Request(
         ONELIVE_ME_URL,
@@ -305,20 +355,139 @@ def verify_owner_headers(cid, headers):
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             if resp.status != 200:
-                return False
+                return False, ""
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception:
-        return False
+        return False, ""
 
     profile = data.get("profile") if isinstance(data, dict) else None
-    actual_cid = _clean_cid((profile or {}).get("cid") if isinstance(profile, dict) else "")
+    if not isinstance(profile, dict):
+        return False, ""
+    actual_cid = _clean_cid(profile.get("cid"))
     if actual_cid != cid:
-        return False
+        return False, ""
+    username = _clean_str(profile.get("username") or profile.get("displayName") or "", 64)
 
     with _lock:
-        _prune_codes_locked(now)
-        _owner_cache[(token_hash, cid)] = now + OWNER_CACHE_TTL
-    return True
+        _owner_cache[(token_hash, cid)] = (username, now + OWNER_CACHE_TTL)
+    return True, username
+
+
+def verify_owner_headers(cid, headers):
+    ok, _ = verify_owner_profile(cid, headers)
+    return ok
+
+
+def _gen_code(directory):
+    for _ in range(20):
+        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+        if not os.path.exists(os.path.join(directory, f"{code}.json")):
+            return code
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+
+
+def _prune_dir(directory, ttl_check=True):
+    now = time.time()
+    try:
+        for name in os.listdir(directory):
+            full = os.path.join(directory, name)
+            if not name.endswith(".json"):
+                continue
+            data = _read_json(full, None)
+            if not isinstance(data, dict) or (ttl_check and float(data.get("expiresAt", 0)) <= now):
+                _safe_remove(full)
+                if directory == CODES_DIR and name.endswith(".json"):
+                    _safe_remove(full[:-5] + ".bin")
+    except Exception:
+        pass
+
+
+def create_transfer_code(manifest_bytes):
+    _prune_dir(CODES_DIR)
+    code = _gen_code(CODES_DIR)
+    _atomic_write_bytes(os.path.join(CODES_DIR, f"{code}.bin"), manifest_bytes)
+    _atomic_write_json(os.path.join(CODES_DIR, f"{code}.json"), {"expiresAt": time.time() + CODE_TTL})
+    return code
+
+
+def lookup_transfer_code(code):
+    norm = (code or "").strip().upper()
+    if not CODE_RE.match(norm):
+        return None
+    meta_path = os.path.join(CODES_DIR, f"{norm}.json")
+    bin_path = os.path.join(CODES_DIR, f"{norm}.bin")
+    meta = _read_json(meta_path, None)
+    if not isinstance(meta, dict) or float(meta.get("expiresAt", 0)) <= time.time():
+        _safe_remove(meta_path)
+        _safe_remove(bin_path)
+        return None
+    if not os.path.isfile(bin_path):
+        return None
+    with open(bin_path, "rb") as f:
+        return f.read()
+
+
+def create_pair_code(cid, username):
+    _prune_dir(PAIRS_DIR)
+    code = _gen_code(PAIRS_DIR)
+    _atomic_write_json(
+        os.path.join(PAIRS_DIR, f"{code}.json"),
+        {"cid": cid, "username": username or cid, "expiresAt": time.time() + PAIR_TTL},
+    )
+    return code
+
+
+def create_web_session(cid, username):
+    _prune_dir(SESSIONS_DIR)
+    token = secrets.token_hex(32)
+    _atomic_write_json(
+        os.path.join(SESSIONS_DIR, f"{token}.json"),
+        {"cid": cid, "username": username or cid, "expiresAt": time.time() + SESSION_TTL},
+    )
+    return token
+
+
+def claim_pair_code(code):
+    norm = (code or "").strip().upper()
+    if not CODE_RE.match(norm):
+        return None
+    path = os.path.join(PAIRS_DIR, f"{norm}.json")
+    data = _read_json(path, None)
+    _safe_remove(path)
+    if not isinstance(data, dict) or float(data.get("expiresAt", 0)) <= time.time():
+        return None
+    cid = _clean_cid(data.get("cid"))
+    if not cid:
+        return None
+    username = _clean_str(data.get("username") or cid, 64)
+    token = create_web_session(cid, username)
+    has_avatar = os.path.isfile(os.path.join(MANIFESTS_DIR, f"{cid}.bin"))
+    return {"ok": True, "token": token, "cid": cid, "username": username, "hasAvatar": has_avatar}
+
+
+def get_web_session(headers):
+    lower = {k.lower(): v for k, v in (headers or {}).items() if isinstance(v, str)}
+    token = lower.get("x-web-session", "").strip().lower()
+    if not TOKEN_RE.match(token):
+        return None
+    path = os.path.join(SESSIONS_DIR, f"{token}.json")
+    data = _read_json(path, None)
+    if not isinstance(data, dict) or float(data.get("expiresAt", 0)) <= time.time():
+        _safe_remove(path)
+        return None
+    cid = _clean_cid(data.get("cid"))
+    if not cid:
+        return None
+    username = _clean_str(data.get("username") or cid, 64)
+    has_avatar = os.path.isfile(os.path.join(MANIFESTS_DIR, f"{cid}.bin"))
+    return {"token": token, "cid": cid, "username": username, "hasAvatar": has_avatar}
+
+
+def delete_web_session(headers):
+    lower = {k.lower(): v for k, v in (headers or {}).items() if isinstance(v, str)}
+    token = lower.get("x-web-session", "").strip().lower()
+    if TOKEN_RE.match(token):
+        _safe_remove(os.path.join(SESSIONS_DIR, f"{token}.json"))
 
 
 def _compute_games_totals(games):
@@ -421,8 +590,7 @@ def update_profile_data(cid, payload):
     existing = _read_json(path, {})
     if not isinstance(existing, dict):
         existing = {}
-    limits = {"name": 64, "motto": 100, "bio": 500, "location": 64}
-    for field, max_len in limits.items():
+    for field, max_len in {"name": 64, "motto": 100, "bio": 500, "location": 64}.items():
         if field in payload:
             existing[field] = _clean_str(payload.get(field), max_len)
     existing["updatedAt"] = _now_iso()
@@ -435,12 +603,7 @@ def get_games_data(cid):
     if not isinstance(games, list):
         games = []
     gs, total_possible = _compute_games_totals(games)
-    return {
-        "cid": cid,
-        "gamerscore": gs,
-        "totalPossibleGamerscore": total_possible,
-        "games": games,
-    }
+    return {"cid": cid, "gamerscore": gs, "totalPossibleGamerscore": total_possible, "games": games}
 
 
 def update_games_data(cid, payload):
@@ -458,8 +621,7 @@ def update_games_data(cid, payload):
 
 
 def get_achievements_data(cid, title_id):
-    path = os.path.join(ACHIEVEMENTS_DIR, f"{cid}_{int(title_id)}.json")
-    items = _read_json(path, [])
+    items = _read_json(os.path.join(ACHIEVEMENTS_DIR, f"{cid}_{int(title_id)}.json"), [])
     if not isinstance(items, list):
         items = []
     gs = sum(max(0, int(a.get("gamerscore") or 0)) for a in items if a.get("isEarned"))
@@ -491,17 +653,14 @@ def update_achievements_data(cid, title_id, payload):
     games = _read_json(games_path, [])
     if isinstance(games, list):
         earned_count = sum(1 for a in cleaned if a["isEarned"])
-        updated = False
         for g in games:
             if int(g.get("id", 0)) == title_id:
                 g["achievementsEarned"] = earned_count
                 g["totalAchievements"] = len(cleaned)
                 g["gamerscore"] = result["gamerscore"]
                 g["totalPossibleGamerscore"] = result["totalPossibleGamerscore"]
-                updated = True
+                _atomic_write_json(games_path, games)
                 break
-        if updated:
-            _atomic_write_json(games_path, games)
     return result
 
 
@@ -557,128 +716,107 @@ def remove_block(cid, target):
     return blocks
 
 
-def parse_live_store_games_html(page_html):
-    """Parse game tiles from https://store.live.net.co/games."""
-    tiles = []
-    pattern = re.compile(
-        r'<a\s+[^>]*href="(/game/\d+)"[^>]*>.*?<img\s+[^>]*src="([^"]+)"[^>]*>.*?</a>\s*<h2\s+class="app-name"[^>]*>(.*?)</h2>',
-        re.S | re.I,
-    )
-    for match in pattern.finditer(page_html or ""):
-        rel_href, img_src, raw_title = match.groups()
-        title = re.sub(r"<[^>]+>", "", raw_title)
-        title = html_lib.unescape(title).strip()
-        title = re.sub(r"^[★☆]\s*", "", title).strip()
-        img_url = _clean_url(html_lib.unescape(img_src))
-        target_url = f"https://store.live.net.co{rel_href}"
-        if title and target_url:
-            tiles.append(
-                {
-                    "title": title,
-                    "subtitle": "Live Store",
-                    "imageUrl": img_url,
-                    "targetUrl": target_url,
-                }
-            )
-    return tiles
-
-
-def _fetch_zinc_spotlight():
-    if not ZINC_API_KEY:
-        return None
-    params = urllib.parse.urlencode({"q": "windows", "category": "action"})
-    req = urllib.request.Request(
-        f"{ZINC_API_BASE}/games/search?{params}",
-        headers={"X-OneLive-Key": ZINC_API_KEY, "User-Agent": ONELIVE_USER_AGENT, "Accept": "application/json"},
-        method="GET",
-    )
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        if resp.status != 200:
-            return None
-        payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-    apps = ((payload.get("data") or {}).get("apps")) if isinstance(payload, dict) else None
-    if not isinstance(apps, list):
-        return None
-    tiles = []
-    for item in apps[:12]:
-        if not isinstance(item, dict):
-            continue
-        title = _clean_str(item.get("name"), 120)
-        target = _clean_url(item.get("url"))
-        image = _clean_url(item.get("icon"))
-        sub = _clean_str(item.get("category"), 40) or "Live Store"
-        if title and target:
-            tiles.append({"title": title, "subtitle": sub, "imageUrl": image, "targetUrl": target})
-    return tiles or None
-
-
 def get_spotlight_tiles():
-    """Return spotlight tiles: spotlight.json -> Zinc API -> Live Store HTML -> offline fallback."""
-    custom_path = os.path.join(DATA_DIR, "spotlight.json")
-    custom = _read_json(custom_path, None)
+    """Return custom spotlight.json tiles if present, else [] so WP8.1 uses stock wide-art Spotlight."""
+    custom = _read_json(os.path.join(DATA_DIR, "spotlight.json"), None)
     if isinstance(custom, dict) and isinstance(custom.get("tiles"), list) and custom["tiles"]:
         return custom["tiles"]
-
-    now = time.time()
-    with _lock:
-        if _spotlight_cache["tiles"] and _spotlight_cache["expires_at"] > now:
-            return _spotlight_cache["tiles"]
-
-    tiles = None
-    if ZINC_API_KEY:
-        try:
-            tiles = _fetch_zinc_spotlight()
-        except Exception:
-            tiles = None
-
-    if not tiles:
-        try:
-            req = urllib.request.Request(
-                LIVE_STORE_GAMES_URL,
-                headers={"User-Agent": ONELIVE_USER_AGENT, "Accept": "text/html"},
-                method="GET",
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                if resp.status == 200:
-                    body = resp.read().decode("utf-8", errors="replace")
-                    tiles = parse_live_store_games_html(body)
-        except Exception:
-            tiles = None
-
-    if tiles:
-        with _lock:
-            _spotlight_cache["tiles"] = tiles
-            _spotlight_cache["expires_at"] = now + SPOTLIGHT_TTL
-        return tiles
-
-    return OFFLINE_SPOTLIGHT_TILES
+    return []
 
 
-def create_transfer_code(manifest_bytes):
-    now = time.time()
-    with _lock:
-        _prune_codes_locked(now)
-        if len(_codes) >= MAX_CODES:
-            oldest = min(_codes.items(), key=lambda kv: kv[1][1])[0]
-            del _codes[oldest]
-        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
-        while code in _codes:
-            code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
-        _codes[code] = (manifest_bytes, now + CODE_TTL)
-    return code
+def _b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def lookup_transfer_code(code):
-    norm = (code or "").strip().upper()
-    if not CODE_RE.match(norm):
+def _oauth_enabled():
+    return bool(ONELIVE_WEB_CLIENT_ID and ONELIVE_WEB_REDIRECT_URI)
+
+
+def _start_oauth_redirect():
+    state = _b64url(secrets.token_bytes(24))
+    verifier = _b64url(secrets.token_bytes(48))
+    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    _atomic_write_json(
+        os.path.join(PAIRS_DIR, f"oauth_{state}.json"),
+        {"verifier": verifier, "expiresAt": time.time() + 600},
+    )
+    params = urllib.parse.urlencode(
+        {
+            "client_id": ONELIVE_WEB_CLIENT_ID,
+            "redirect_uri": ONELIVE_WEB_REDIRECT_URI,
+            "response_type": "code",
+            "state": state,
+            "scope": "openid read_network",
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
+        }
+    )
+    return f"{ONELIVE_AUTH_URL}?{params}"
+
+
+def _finish_oauth_callback(code, state):
+    if not code or not state or not re.match(r"^[A-Za-z0-9_-]{16,128}$", state):
         return None
-    now = time.time()
-    with _lock:
-        _prune_codes_locked(now)
-        entry = _codes.get(norm)
-        if not entry or entry[1] <= now:
-            return None
-        return entry[0]
+    state_path = os.path.join(PAIRS_DIR, f"oauth_{state}.json")
+    saved = _read_json(state_path, None)
+    _safe_remove(state_path)
+    if not isinstance(saved, dict) or float(saved.get("expiresAt", 0)) <= time.time():
+        return None
+
+    form = {
+        "grant_type": "authorization_code",
+        "client_id": ONELIVE_WEB_CLIENT_ID,
+        "redirect_uri": ONELIVE_WEB_REDIRECT_URI,
+        "code": code,
+        "code_verifier": saved.get("verifier", ""),
+    }
+    if ONELIVE_WEB_CLIENT_SECRET:
+        form["client_secret"] = ONELIVE_WEB_CLIENT_SECRET
+
+    req = urllib.request.Request(
+        ONELIVE_TOKEN_URL,
+        data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": ONELIVE_USER_AGENT,
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            tok = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+    access_token = tok.get("access_token", "")
+    api_key = os.environ.get("ONELIVE_API_KEY", "").strip()
+    if not access_token or not api_key:
+        return None
+
+    me_req = urllib.request.Request(
+        ONELIVE_ME_URL,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "X-OneLive-Api-Key": api_key,
+            "X-OneLive-Client-Id": ONELIVE_WEB_CLIENT_ID,
+            "User-Agent": ONELIVE_USER_AGENT,
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(me_req, timeout=10) as resp:
+            me = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+    profile = me.get("profile") if isinstance(me, dict) else None
+    cid = _clean_cid((profile or {}).get("cid") if isinstance(profile, dict) else "")
+    if not cid:
+        return None
+    username = _clean_str(profile.get("username") or profile.get("displayName") or cid, 64)
+    return create_web_session(cid, username)
 
 
 if HAS_FLASK:
@@ -689,7 +827,7 @@ if HAS_FLASK:
         resp.headers["Access-Control-Allow-Origin"] = "*"
         resp.headers["Access-Control-Allow-Methods"] = "GET, PUT, POST, DELETE, OPTIONS"
         resp.headers["Access-Control-Allow-Headers"] = (
-            "Content-Type, Authorization, X-OneLive-Api-Key, X-OneLive-Client-Id"
+            "Content-Type, Authorization, X-OneLive-Api-Key, X-OneLive-Client-Id, X-Web-Session"
         )
         return resp
 
@@ -703,7 +841,24 @@ if HAS_FLASK:
 
     @bp.route("/health", methods=["GET"])
     def health():
-        return jsonify({"ok": True, "service": "games-backend", "version": 2})
+        return jsonify({"ok": True, "service": "games-backend", "version": 3})
+
+    @bp.route("/auth/config", methods=["GET"])
+    def auth_config():
+        return jsonify({"oauthEnabled": _oauth_enabled()})
+
+    @bp.route("/auth/login", methods=["GET"])
+    def auth_login():
+        if not _oauth_enabled():
+            return jsonify({"error": "Web OAuth is not configured"}), 404
+        return redirect(_start_oauth_redirect())
+
+    @bp.route("/auth/callback", methods=["GET"])
+    def auth_callback():
+        token = _finish_oauth_callback(request.args.get("code", ""), request.args.get("state", ""))
+        if not token:
+            return redirect("/#auth_error=1")
+        return redirect(f"/#session={token}")
 
     @bp.route("/send", methods=["GET"])
     def send_page():
@@ -716,6 +871,62 @@ if HAS_FLASK:
     @bp.route("/publish.js", methods=["GET"])
     def publish_js():
         return _serve_public("publish.js", mimetype="application/javascript; charset=utf-8")
+
+    @bp.route("/pair/<cid>", methods=["POST", "OPTIONS"])
+    def pair_create_route(cid):
+        if request.method == "OPTIONS":
+            return "", 204
+        clean = _clean_cid(cid)
+        if not clean:
+            return jsonify({"error": "Invalid CID"}), 400
+        ok, username = verify_owner_profile(clean, request.headers)
+        if not ok:
+            return jsonify({"error": "Unauthorized"}), 401
+        code = create_pair_code(clean, username)
+        return jsonify({"ok": True, "code": code, "cid": clean, "username": username or clean, "expiresIn": PAIR_TTL})
+
+    @bp.route("/pair/claim", methods=["POST", "OPTIONS"])
+    def pair_claim_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        payload = request.get_json(silent=True) or {}
+        claimed = claim_pair_code(payload.get("code", ""))
+        if not claimed:
+            return jsonify({"error": "Invalid or expired code"}), 404
+        return jsonify(claimed)
+
+    @bp.route("/me", methods=["GET", "OPTIONS"])
+    def me_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        sess = get_web_session(request.headers)
+        if not sess:
+            return jsonify({"error": "Not linked"}), 401
+        return jsonify({"ok": True, "cid": sess["cid"], "username": sess["username"], "hasAvatar": sess["hasAvatar"]})
+
+    @bp.route("/me/avatar", methods=["PUT", "DELETE", "OPTIONS"])
+    def me_avatar_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        sess = get_web_session(request.headers)
+        if not sess:
+            return jsonify({"error": "Not linked"}), 401
+        path = os.path.join(MANIFESTS_DIR, f"{sess['cid']}.bin")
+        if request.method == "DELETE":
+            _safe_remove(path)
+            return jsonify({"ok": True})
+        raw = extract_manifest_bytes(request.get_data(cache=False, as_text=False), allow_shopping_list=True)
+        if not raw:
+            return jsonify({"error": "Could not read a valid 360sona avatar or shopping list"}), 400
+        _atomic_write_bytes(path, raw)
+        return jsonify({"ok": True, "cid": sess["cid"], "size": len(raw)})
+
+    @bp.route("/me/logout", methods=["POST", "OPTIONS"])
+    def me_logout_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        delete_web_session(request.headers)
+        return jsonify({"ok": True})
 
     @bp.route("/manifest/<cid>", methods=["GET", "PUT", "DELETE", "OPTIONS"])
     @bp.route("/avatar/<cid>", methods=["GET", "PUT", "DELETE", "OPTIONS"])
@@ -734,14 +945,14 @@ if HAS_FLASK:
                 data = f.read()
             resp = make_response(data)
             resp.headers["Content-Type"] = "application/octet-stream"
-            resp.headers["Cache-Control"] = "public, max-age=300"
+            resp.headers["Cache-Control"] = "no-store"
             return resp
 
         if not verify_owner_headers(clean, request.headers):
             return jsonify({"error": "Unauthorized"}), 401
 
         if request.method == "PUT":
-            raw = extract_manifest_bytes(request.get_data(cache=False, as_text=False))
+            raw = extract_manifest_bytes(request.get_data(cache=False, as_text=False), allow_shopping_list=True)
             if not raw:
                 return jsonify({"error": "Invalid 360sona manifest"}), 400
             _atomic_write_bytes(path, raw)
@@ -756,9 +967,9 @@ if HAS_FLASK:
     def create_code_route():
         if request.method == "OPTIONS":
             return "", 204
-        raw = extract_manifest_bytes(request.get_data(cache=False, as_text=False))
+        raw = extract_manifest_bytes(request.get_data(cache=False, as_text=False), allow_shopping_list=True)
         if not raw:
-            return jsonify({"error": "Invalid 360sona manifest"}), 400
+            return jsonify({"error": "Could not read a valid 360sona avatar or shopping list"}), 400
         code = create_transfer_code(raw)
         return jsonify({"ok": True, "code": code, "expiresIn": CODE_TTL})
 
@@ -886,7 +1097,7 @@ if HAS_FLASK:
         full = os.path.join(PUBLIC_DIR, "index.html")
         if os.path.isfile(full):
             return send_from_directory(PUBLIC_DIR, "index.html", mimetype="text/html; charset=utf-8")
-        return jsonify({"ok": True, "service": "games-backend", "version": 2})
+        return jsonify({"ok": True, "service": "games-backend", "version": 3})
 else:
     bp = None
     app = None
@@ -901,7 +1112,7 @@ class _FallbackHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Content-Type, Authorization, X-OneLive-Api-Key, X-OneLive-Client-Id",
+            "Content-Type, Authorization, X-OneLive-Api-Key, X-OneLive-Client-Id, X-Web-Session",
         )
 
     def _send_json(self, code, obj):
@@ -909,6 +1120,7 @@ class _FallbackHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -932,17 +1144,37 @@ class _FallbackHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _dispatch(self, method):
-        path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        query = urllib.parse.parse_qs(parsed.query)
         hdrs = dict(self.headers.items())
 
         if path == "/" and method == "GET":
             full = os.path.join(PUBLIC_DIR, "index.html")
             if os.path.isfile(full):
                 return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8")
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 2})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 3})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 2})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 3})
+
+        if path == "/auth/config" and method == "GET":
+            return self._send_json(200, {"oauthEnabled": _oauth_enabled()})
+
+        if path == "/auth/login" and method == "GET":
+            if not _oauth_enabled():
+                return self._send_json(404, {"error": "Web OAuth is not configured"})
+            self.send_response(302)
+            self.send_header("Location", _start_oauth_redirect())
+            self.end_headers()
+            return
+
+        if path == "/auth/callback" and method == "GET":
+            tok = _finish_oauth_callback((query.get("code") or [""])[0], (query.get("state") or [""])[0])
+            self.send_response(302)
+            self.send_header("Location", f"/#session={tok}" if tok else "/#auth_error=1")
+            self.end_headers()
+            return
 
         if path == "/spotlight" and method == "GET":
             return self._send_json(200, {"tiles": get_spotlight_tiles()})
@@ -960,10 +1192,51 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             full = os.path.join(PUBLIC_DIR, "publish.js")
             return self._send_bytes(200, open(full, "rb").read(), "application/javascript; charset=utf-8") if os.path.isfile(full) else self._send_json(404, {"error": "Not found"})
 
-        if path == "/code" and method == "POST":
-            raw = extract_manifest_bytes(self._read_body())
+        if path == "/pair/claim" and method == "POST":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+            except Exception:
+                payload = {}
+            claimed = claim_pair_code((payload or {}).get("code", ""))
+            return self._send_json(200, claimed) if claimed else self._send_json(404, {"error": "Invalid or expired code"})
+
+        m = re.match(r"^/pair/([0-9A-Fa-f]{16})$", path)
+        if m and method == "POST":
+            cid = m.group(1).upper()
+            ok, username = verify_owner_profile(cid, hdrs)
+            if not ok:
+                return self._send_json(401, {"error": "Unauthorized"})
+            code = create_pair_code(cid, username)
+            return self._send_json(200, {"ok": True, "code": code, "cid": cid, "username": username or cid, "expiresIn": PAIR_TTL})
+
+        if path == "/me" and method == "GET":
+            sess = get_web_session(hdrs)
+            if not sess:
+                return self._send_json(401, {"error": "Not linked"})
+            return self._send_json(200, {"ok": True, "cid": sess["cid"], "username": sess["username"], "hasAvatar": sess["hasAvatar"]})
+
+        if path == "/me/avatar" and method in ("PUT", "DELETE"):
+            sess = get_web_session(hdrs)
+            if not sess:
+                return self._send_json(401, {"error": "Not linked"})
+            fpath = os.path.join(MANIFESTS_DIR, f"{sess['cid']}.bin")
+            if method == "DELETE":
+                _safe_remove(fpath)
+                return self._send_json(200, {"ok": True})
+            raw = extract_manifest_bytes(self._read_body(), allow_shopping_list=True)
             if not raw:
-                return self._send_json(400, {"error": "Invalid 360sona manifest"})
+                return self._send_json(400, {"error": "Could not read a valid 360sona avatar or shopping list"})
+            _atomic_write_bytes(fpath, raw)
+            return self._send_json(200, {"ok": True, "cid": sess["cid"], "size": len(raw)})
+
+        if path == "/me/logout" and method == "POST":
+            delete_web_session(hdrs)
+            return self._send_json(200, {"ok": True})
+
+        if path == "/code" and method == "POST":
+            raw = extract_manifest_bytes(self._read_body(), allow_shopping_list=True)
+            if not raw:
+                return self._send_json(400, {"error": "Could not read a valid 360sona avatar or shopping list"})
             return self._send_json(200, {"ok": True, "code": create_transfer_code(raw), "expiresIn": CODE_TTL})
 
         m = re.match(r"^/code/([A-Za-z0-9]{6})$", path)
@@ -978,11 +1251,11 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             if method == "GET":
                 if not os.path.isfile(fpath):
                     return self._send_json(404, {"error": "Not found"})
-                return self._send_bytes(200, open(fpath, "rb").read(), "application/octet-stream", "public, max-age=300")
+                return self._send_bytes(200, open(fpath, "rb").read(), "application/octet-stream", "no-store")
             if not verify_owner_headers(cid, hdrs):
                 return self._send_json(401, {"error": "Unauthorized"})
             if method == "PUT":
-                raw = extract_manifest_bytes(self._read_body())
+                raw = extract_manifest_bytes(self._read_body(), allow_shopping_list=True)
                 if not raw:
                     return self._send_json(400, {"error": "Invalid 360sona manifest"})
                 _atomic_write_bytes(fpath, raw)
