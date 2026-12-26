@@ -59,6 +59,7 @@ BLOCKS_DIR = os.path.join(DATA_DIR, "blocks")
 OAUTH_DIR = os.path.join(DATA_DIR, "oauth")
 SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 PENDING_SYNC_DIR = os.path.join(DATA_DIR, "pending_sync")
+INVITES_DIR = os.path.join(DATA_DIR, "invites")
 USER_CIDS_PATH = os.path.join(DATA_DIR, "user_cids.json")
 
 for _d in (
@@ -71,6 +72,7 @@ for _d in (
     OAUTH_DIR,
     SESSIONS_DIR,
     PENDING_SYNC_DIR,
+    INVITES_DIR,
 ):
     os.makedirs(_d, exist_ok=True)
 
@@ -93,6 +95,7 @@ _xbl_debug_log = []
 MAX_XBL_DEBUG = 40
 
 XBL_ENDPOINT_PATHS = [
+    ("WPAppsMarketplaceTunerService", "tuner/"),
     ("LIVEnGameDataService", "gds/"),
     ("LIVEnGameDataServicePart", "gds/"),
     ("LIVEnProfileService", "profile/"),
@@ -112,6 +115,27 @@ XBL_ENDPOINT_PATHS = [
     ("XblGamerTagService", "account"),
     ("Passport_LIVEn", "passport"),
     ("Passport_LIVEnWeb", "passport"),
+]
+
+TUNER_XBOX_ENDPOINTS = [
+    ("LIVEnRewardsService", "rewards"),
+    ("LIVEnGameDataService", "gds"),
+    ("LIVEnGameDataServicePart", "gds"),
+    ("LIVEnMessageService", "messages"),
+    ("LIVEnProfileService", "profile"),
+    ("LIVEnProfileServicePart", "profile"),
+    ("LIVEnFriendService", "friends"),
+    ("LIVEnNotificationsService", "notifications"),
+    ("LIVEnAvatarAwardsDataService", "gds"),
+    ("LIVEnNowPlayingService", "nowplaying"),
+    ("LIVEnRichPresenceService", "presence"),
+    ("XblTicketService", "ticket"),
+    ("XblBillingService", "billing"),
+    ("XblUserAccountService", "account"),
+    ("XblGamerTagService", "account"),
+    ("XblXSTSService", "xsts"),
+    ("AvatarAuthManifestService", "avatar"),
+    ("AvatarManifestService", "avatar"),
 ]
 
 TITLE_CATALOG = [
@@ -498,6 +522,22 @@ def build_epd_manifest_xml(user_slug, base_url):
     return "\n".join(lines).encode("utf-8")
 
 
+def build_tuner_config_xml(user_slug, base_url):
+    u = _clean_username(user_slug) or "player"
+    base = (_clean_url(base_url) or PUBLIC_BASE_URL).rstrip("/")
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<ConfigurationFile version="81001" forceupdate="0">',
+        "  <Xbox>",
+    ]
+    for ep_id, suffix in TUNER_XBOX_ENDPOINTS:
+        target = xml_escape(f"{base}/xbl/u/{u}/{suffix}")
+        lines.append(f'    <ep id="{ep_id}" url="{target}" />')
+    lines.append("  </Xbox>")
+    lines.append("</ConfigurationFile>")
+    return "\n".join(lines).encode("utf-8")
+
+
 def build_xsts_saml_xml(user_str):
     tag = _clean_str(user_str, 64) or "player"
     xuid = _stable_xuid(tag)
@@ -790,6 +830,59 @@ def build_xbl_achievements_xml(user_str, game_id, base_url):
     return "\n".join(parts).encode("utf-8")
 
 
+def _read_avatar_manifest_bytes(user_str, requested_gt=""):
+    gt = (requested_gt or "").strip()
+    uname = _clean_username(user_str)
+    candidates = []
+    if gt and gt.lower() != "player" and (not uname or gt.lower() != uname):
+        gt_clean = _clean_username(gt)
+        if gt_clean:
+            candidates.append(os.path.join(MANIFESTS_DIR, f"u_{gt_clean}.bin"))
+        gt_cid = _resolve_cid_for_user(gt)
+        if gt_cid:
+            candidates.append(os.path.join(MANIFESTS_DIR, f"{gt_cid}.bin"))
+    if uname:
+        candidates.append(os.path.join(MANIFESTS_DIR, f"u_{uname}.bin"))
+    cid = _resolve_cid_for_user(user_str)
+    if cid:
+        candidates.append(os.path.join(MANIFESTS_DIR, f"{cid}.bin"))
+
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+                if len(raw) == 1000:
+                    return raw
+            except Exception:
+                pass
+    return None
+
+
+def build_xbl_avatar_manifests_xml(user_str, requested_gt=""):
+    gt = _clean_str(requested_gt, 64) or _clean_str(user_str, 64) or "player"
+    raw = _read_avatar_manifest_bytes(user_str, requested_gt)
+    if not raw:
+        return (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<AvatarManifests xmlns="http://schemas.datacontract.org/2004/07/Avatar.Services.ManifestRead.Library" '
+            'xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><Manifests/></AvatarManifests>'
+        ).encode("utf-8"), 0
+    hex_str = raw.hex().upper()
+    esc_gt = xml_escape(gt)
+    xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<AvatarManifests xmlns="http://schemas.datacontract.org/2004/07/Avatar.Services.ManifestRead.Library" '
+        'xmlns:i="http://www.w3.org/2001/XMLSchema-instance">'
+        "<Manifests><AvatarManifest>"
+        "<Filtered>false</Filtered>"
+        f"<Gamertag>{esc_gt}</Gamertag>"
+        f"<Manifest>{hex_str}</Manifest>"
+        "</AvatarManifest></Manifests></AvatarManifests>"
+    )
+    return xml.encode("utf-8"), len(raw)
+
+
 def build_xbl_profile_xml(user_str):
     tag = _clean_str(user_str, 64) or "player"
     cid = _resolve_cid_for_user(tag)
@@ -930,6 +1023,7 @@ def _apply_game_unlocks(cid, title_id, product_id, keys, base_url):
     merged_game = {
         "id": tid,
         "name": entry["name"],
+        "appId": entry["productId"],
         "type": 0,
         "imageUrl": f"{base}/title-art/{slug}/box.png",
         "gameUrl": entry.get("gameUrl") or "https://store.live.net.co/games",
@@ -1571,6 +1665,7 @@ def update_games_data(cid, payload):
         if catalog:
             g["id"] = catalog["titleId"]
             g["name"] = catalog["name"]
+            g["appId"] = catalog["productId"]
             if not g["imageUrl"]:
                 g["imageUrl"] = f"{PUBLIC_BASE_URL}/title-art/{catalog['slug']}/box.png"
         prev = existing_by_id.get(g["id"]) or existing_by_apphash.get(g["id"]) or existing_by_name.get(g["name"].lower())
@@ -1708,6 +1803,112 @@ def remove_block(cid, target):
     return blocks
 
 
+INVITE_TTL_SEC = 7 * 24 * 3600
+MAX_INVITES = 50
+
+
+def _iso_after(seconds):
+    ts = datetime.now(timezone.utc).timestamp() + seconds
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso_ts(val):
+    try:
+        return datetime.strptime((val or "").strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except Exception:
+        return 0.0
+
+
+def get_invites_data(cid):
+    path = os.path.join(INVITES_DIR, f"{cid}.json")
+    raw = _read_json(path, [])
+    if not isinstance(raw, list):
+        return []
+    now_ts = time.time()
+    kept = []
+    changed = False
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("id"):
+            changed = True
+            continue
+        exp_ts = _parse_iso_ts(item.get("expirationTime"))
+        if exp_ts and exp_ts <= now_ts:
+            changed = True
+            continue
+        kept.append(item)
+    kept = kept[-MAX_INVITES:]
+    if changed:
+        _atomic_write_json(path, kept)
+    return kept
+
+
+def add_invite(recipient_cid, sender_cid, sender_tag, payload):
+    if not isinstance(payload, dict):
+        return None
+    try:
+        game_id = int(payload.get("gameId", 0))
+    except Exception:
+        game_id = 0
+    if game_id < 0 or game_id > 0xFFFFFFFF:
+        return None
+    game_name = _clean_str(payload.get("gameDisplayName") or payload.get("gameName") or "", 120)
+    image_url = _clean_url(payload.get("imageUrl"))
+    entry = _find_catalog(title_id=game_id)
+    if entry:
+        if not game_name:
+            game_name = entry["name"]
+        if not image_url:
+            image_url = f"{PUBLIC_BASE_URL}/title-art/{entry['slug']}/box.png"
+    if not game_name:
+        game_name = f"Xbox Game {game_id}" if game_id else "Xbox Game"
+
+    invite = {
+        "id": secrets.token_hex(8),
+        "senderCid": _clean_cid(sender_cid) or "",
+        "senderGamertag": _clean_str(sender_tag, 64) or "player",
+        "gameId": game_id,
+        "gameDisplayName": game_name,
+        "sessionId": _clean_str(payload.get("sessionId"), 128),
+        "data": _clean_str(payload.get("data"), 1024),
+        "imageUrl": image_url,
+        "status": "UnRead",
+        "sentTime": _now_iso(),
+        "expirationTime": _iso_after(INVITE_TTL_SEC),
+    }
+    items = get_invites_data(recipient_cid)
+    items.append(invite)
+    items = items[-MAX_INVITES:]
+    _atomic_write_json(os.path.join(INVITES_DIR, f"{recipient_cid}.json"), items)
+    return invite
+
+
+def mark_invite_viewed(cid, invite_id):
+    clean_id = _clean_str(invite_id, 64)
+    if not clean_id:
+        return False
+    items = get_invites_data(cid)
+    found = False
+    for item in items:
+        if item.get("id") == clean_id:
+            item["status"] = "Viewed"
+            found = True
+    if found:
+        _atomic_write_json(os.path.join(INVITES_DIR, f"{cid}.json"), items)
+    return found
+
+
+def delete_invite(cid, invite_id):
+    clean_id = _clean_str(invite_id, 64)
+    if not clean_id:
+        return False
+    items = get_invites_data(cid)
+    kept = [item for item in items if item.get("id") != clean_id]
+    if len(kept) != len(items):
+        _atomic_write_json(os.path.join(INVITES_DIR, f"{cid}.json"), kept)
+        return True
+    return False
+
+
 def parse_live_store_games_html(page_html):
     games = []
     pattern = re.compile(
@@ -1785,7 +1986,7 @@ if HAS_FLASK:
         return jsonify({
             "ok": True,
             "service": "games-backend",
-            "version": 9,
+            "version": 12,
             "oneLiveConfigured": _oauth_enabled(),
             "sonaAppId": SONA_APP_ID,
         })
@@ -1802,8 +2003,32 @@ if HAS_FLASK:
             return "", 204
         user = request.args.get("u", "") or "player"
         base_url = _infer_base_url(request.headers, "") or PUBLIC_BASE_URL
+        raw = request.get_data(cache=False, as_text=False) if request.method == "POST" else b""
+        preview = raw[:200].decode("utf-8", errors="replace") if raw else "manifest"
         body = build_epd_manifest_xml(user, base_url)
-        _record_xbl_debug(request.method, "/epd/manifest", request.query_string.decode("utf-8", errors="ignore"), 200, user, "manifest")
+        _record_xbl_debug(request.method, "/epd/manifest", request.query_string.decode("utf-8", errors="ignore"), 200, user, preview)
+        resp = make_response(body)
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/tuner/v8/configuration/version", methods=["GET", "OPTIONS"])
+    def xbl_tuner_version_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        _record_xbl_debug("GET", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "tuner_version")
+        resp = make_response(b'<?xml version="1.0" encoding="utf-8"?><ConfigurationVersion>81001</ConfigurationVersion>')
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/tuner/v8/configuration", methods=["GET", "OPTIONS"])
+    def xbl_tuner_config_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        base_url = _infer_base_url(request.headers, "") or PUBLIC_BASE_URL
+        body = build_tuner_config_xml(user, base_url)
+        _record_xbl_debug("GET", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "tuner_config")
         resp = make_response(body)
         resp.headers["Content-Type"] = "application/xml; charset=utf-8"
         resp.headers["Cache-Control"] = "no-store"
@@ -1854,6 +2079,20 @@ if HAS_FLASK:
             return "", 204
         _record_xbl_debug("POST", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "gameresult")
         resp = make_response(b'<GameResultResponse xmlns="http://schemas.datacontract.org/2004/07/Wgx.Services.Gds.BusinessObjects"/>')
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/u/<user>/avatar", methods=["GET", "OPTIONS"])
+    @bp.route("/xbl/u/<user>/avatar/", methods=["GET", "OPTIONS"])
+    @bp.route("/xbl/u/<user>/avatar/GetManifest", methods=["GET", "OPTIONS"])
+    def xbl_avatar_route(user):
+        if request.method == "OPTIONS":
+            return "", 204
+        gt = request.args.get("gt", "") or request.args.get("gamertag", "") or request.args.get("gamertags", "") or user
+        body, byte_len = build_xbl_avatar_manifests_xml(user, gt)
+        _record_xbl_debug("GET", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, f"avatar gt={gt} bytes={byte_len}")
+        resp = make_response(body)
         resp.headers["Content-Type"] = "application/xml; charset=utf-8"
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -2153,6 +2392,66 @@ if HAS_FLASK:
             return jsonify({"error": "Provide cid or gamertag"}), 400
         return jsonify({"ok": True, "cids": blocks["cids"], "gamertags": blocks["gamertags"]})
 
+    @bp.route("/profiles/batch", methods=["POST", "OPTIONS"])
+    def profiles_batch_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        payload = request.get_json(silent=True) or {}
+        cids = payload.get("cids") if isinstance(payload, dict) else None
+        if not isinstance(cids, list):
+            return jsonify({"error": "Invalid JSON"}), 400
+        out = {}
+        for raw_cid in cids[:100]:
+            clean = _clean_cid(raw_cid)
+            if clean and clean not in out:
+                out[clean] = get_profile_data(clean)
+        return jsonify({"profiles": out})
+
+    @bp.route("/invites/<cid>", methods=["GET", "POST", "OPTIONS"])
+    def invites_route(cid):
+        if request.method == "OPTIONS":
+            return "", 204
+        clean = _clean_cid(cid)
+        if not clean:
+            return jsonify({"error": "Invalid CID"}), 400
+        ok, sender_tag = verify_owner_profile(clean, request.headers)
+        if not ok:
+            return jsonify({"error": "Unauthorized"}), 401
+        if request.method == "GET":
+            return jsonify({"cid": clean, "invites": get_invites_data(clean)})
+        payload = request.get_json(silent=True) or {}
+        recipient_cid = _clean_cid(payload.get("recipientCid", ""))
+        if not recipient_cid:
+            recipient_cid = _resolve_cid_for_user(payload.get("recipientGamertag", ""))
+        if not recipient_cid:
+            return jsonify({"error": "Unknown recipient"}), 404
+        inv = add_invite(recipient_cid, clean, sender_tag, payload)
+        return jsonify({"ok": True, "invite": inv}) if inv else (jsonify({"error": "Invalid invite"}), 400)
+
+    @bp.route("/invites/<cid>/<invite_id>/viewed", methods=["POST", "OPTIONS"])
+    def invite_viewed_route(cid, invite_id):
+        if request.method == "OPTIONS":
+            return "", 204
+        clean = _clean_cid(cid)
+        if not clean:
+            return jsonify({"error": "Invalid CID"}), 400
+        if not verify_owner_headers(clean, request.headers):
+            return jsonify({"error": "Unauthorized"}), 401
+        mark_invite_viewed(clean, invite_id)
+        return jsonify({"ok": True})
+
+    @bp.route("/invites/<cid>/<invite_id>", methods=["DELETE", "OPTIONS"])
+    def invite_delete_route(cid, invite_id):
+        if request.method == "OPTIONS":
+            return "", 204
+        clean = _clean_cid(cid)
+        if not clean:
+            return jsonify({"error": "Invalid CID"}), 400
+        if not verify_owner_headers(clean, request.headers):
+            return jsonify({"error": "Unauthorized"}), 401
+        delete_invite(clean, invite_id)
+        return jsonify({"ok": True})
+
     @bp.route("/blocks/<cid>/<target>", methods=["DELETE", "OPTIONS"])
     def remove_block_route(cid, target):
         if request.method == "OPTIONS":
@@ -2236,7 +2535,7 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8") if os.path.isfile(full) else self._send_json(200, {"ok": True})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 9, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 12, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
 
         if path == "/xbl/debug" and method == "GET":
             with _lock:
@@ -2246,8 +2545,10 @@ class _FallbackHandler(BaseHTTPRequestHandler):
         if path == "/epd/manifest" and method in ("GET", "POST"):
             user = (query.get("u") or ["player"])[0]
             base_url = _infer_base_url(hdrs, "") or PUBLIC_BASE_URL
+            raw = self._read_body() if method == "POST" else b""
+            preview = raw[:200].decode("utf-8", errors="replace") if raw else "manifest"
             body = build_epd_manifest_xml(user, base_url)
-            _record_xbl_debug(method, path, parsed.query, 200, user, "manifest")
+            _record_xbl_debug(method, path, parsed.query, 200, user, preview)
             return self._send_bytes(200, body, "application/xml; charset=utf-8")
 
         m_xbl = re.match(r"^/xbl/u/([^/]+)/(.+)$", path)
@@ -2255,6 +2556,13 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             xuser = urllib.parse.unquote(m_xbl.group(1))
             sub = m_xbl.group(2).strip("/")
             base_url = _infer_base_url(hdrs, "") or PUBLIC_BASE_URL
+            if sub == "tuner/v8/configuration/version" and method == "GET":
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, "tuner_version")
+                return self._send_bytes(200, b'<?xml version="1.0" encoding="utf-8"?><ConfigurationVersion>81001</ConfigurationVersion>', "application/xml; charset=utf-8")
+            if sub == "tuner/v8/configuration" and method == "GET":
+                body = build_tuner_config_xml(xuser, base_url)
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, "tuner_config")
+                return self._send_bytes(200, body, "application/xml; charset=utf-8")
             if sub in ("xsts", "ticket", "passport") and method in ("GET", "POST"):
                 body = build_xsts_saml_xml(xuser)
                 _record_xbl_debug(method, path, parsed.query, 200, xuser, "saml_assertion")
@@ -2271,6 +2579,11 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             if sub == "gds/GameResult" and method == "POST":
                 _record_xbl_debug(method, path, parsed.query, 200, xuser, "gameresult")
                 return self._send_bytes(200, b'<GameResultResponse xmlns="http://schemas.datacontract.org/2004/07/Wgx.Services.Gds.BusinessObjects"/>', "application/xml; charset=utf-8")
+            if sub in ("avatar", "avatar/GetManifest") and method == "GET":
+                gt = (query.get("gt") or query.get("gamertag") or query.get("gamertags") or [xuser])[0]
+                body, byte_len = build_xbl_avatar_manifests_xml(xuser, gt)
+                _record_xbl_debug(method, path, parsed.query, 200, xuser, f"avatar gt={gt} bytes={byte_len}")
+                return self._send_bytes(200, body, "application/xml; charset=utf-8")
             if sub in ("profile/profile", "profile") and method == "GET":
                 body = build_xbl_profile_xml(xuser)
                 _record_xbl_debug(method, path, parsed.query, 200, xuser, "profile")
@@ -2491,6 +2804,46 @@ class _FallbackHandler(BaseHTTPRequestHandler):
                     payload = {}
                 items = add_hidden_message(cid, (payload or {}).get("key", ""))
                 return self._send_json(200, {"ok": True, "count": len(items)}) if items is not None else self._send_json(400, {"error": "Missing key"})
+
+        if path == "/profiles/batch" and method == "POST":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+            except Exception:
+                return self._send_json(400, {"error": "Invalid JSON"})
+            cids = payload.get("cids") if isinstance(payload, dict) else None
+            if not isinstance(cids, list):
+                return self._send_json(400, {"error": "Invalid JSON"})
+            out = {}
+            for raw_cid in cids[:100]:
+                clean = _clean_cid(raw_cid)
+                if clean and clean not in out:
+                    out[clean] = get_profile_data(clean)
+            return self._send_json(200, {"profiles": out})
+
+        m = re.match(r"^/invites/([0-9A-Fa-f]{16})(?:/([^/]+)(?:/(viewed))?)?$", path)
+        if m:
+            cid, inv_id, action = m.group(1).upper(), m.group(2), m.group(3)
+            ok, sender_tag = verify_owner_profile(cid, hdrs)
+            if not ok:
+                return self._send_json(401, {"error": "Unauthorized"})
+            if method == "GET" and not inv_id:
+                return self._send_json(200, {"cid": cid, "invites": get_invites_data(cid)})
+            if method == "POST" and not inv_id:
+                try:
+                    payload = json.loads(self._read_body().decode("utf-8"))
+                except Exception:
+                    return self._send_json(400, {"error": "Invalid JSON"})
+                rcid = _clean_cid((payload or {}).get("recipientCid", "")) or _resolve_cid_for_user((payload or {}).get("recipientGamertag", ""))
+                if not rcid:
+                    return self._send_json(404, {"error": "Unknown recipient"})
+                inv = add_invite(rcid, cid, sender_tag, payload)
+                return self._send_json(200, {"ok": True, "invite": inv}) if inv else self._send_json(400, {"error": "Invalid invite"})
+            if method == "POST" and inv_id and action == "viewed":
+                mark_invite_viewed(cid, urllib.parse.unquote(inv_id))
+                return self._send_json(200, {"ok": True})
+            if method == "DELETE" and inv_id and not action:
+                delete_invite(cid, urllib.parse.unquote(inv_id))
+                return self._send_json(200, {"ok": True})
 
         m = re.match(r"^/blocks/([0-9A-Fa-f]{16})(?:/([^/]+))?$", path)
         if m:
