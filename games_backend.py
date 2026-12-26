@@ -3,6 +3,7 @@
 
 import base64
 import hashlib
+import html as html_lib
 import json
 import os
 import re
@@ -42,6 +43,8 @@ SONA_SITE = "https://360sona.com"
 SONA_API_BASE = SONA_SITE + "/sona/v1"
 SONA_APP_ID = os.environ.get("SONA_APP_ID", "xbxavatars").strip() or "xbxavatars"
 SONA_REDIRECT_URI = os.environ.get("SONA_REDIRECT_URI", "").strip()
+LIVE_STORE_GAMES_URL = "https://store.live.net.co/games"
+STORE_CACHE_TTL = 900
 
 MANIFESTS_DIR = os.path.join(DATA_DIR, "manifests")
 PROFILES_DIR = os.path.join(DATA_DIR, "profiles")
@@ -77,6 +80,52 @@ MAX_ACHIEVEMENTS = 200
 
 _lock = threading.Lock()
 _owner_cache = {}  # (token_hash, cid) -> (username, expires_at)
+_store_cache = {"games": None, "expires_at": 0.0}
+
+FALLBACK_STORE_GAMES = [
+    {
+        "id": 142,
+        "name": "Bejeweled LIVE",
+        "iconUrl": "https://cdn.store.live.net.co/icons/df79e03d6e13ba6a068f32d20d4f09df.png",
+        "url": "https://store.live.net.co/game/142",
+    },
+    {
+        "id": 44,
+        "name": "Minecraft Pocket Edition",
+        "iconUrl": "https://legacy.livestore.cdns.onelive.me/images/MinecraftPE.png",
+        "url": "https://store.live.net.co/game/44",
+    },
+    {
+        "id": 32,
+        "name": "Sonic Dash",
+        "iconUrl": "https://legacy.livestore.cdns.onelive.me/images/SonicDash.png",
+        "url": "https://store.live.net.co/game/32",
+    },
+    {
+        "id": 31,
+        "name": "Where's My Perry?",
+        "iconUrl": "https://legacy.livestore.cdns.onelive.me/images/WheresMyPerry.png",
+        "url": "https://store.live.net.co/game/31",
+    },
+    {
+        "id": 42,
+        "name": "Shuffle Party",
+        "iconUrl": "https://legacy.livestore.cdns.onelive.me/images/ShuffleParty.png",
+        "url": "https://store.live.net.co/game/42",
+    },
+    {
+        "id": 50,
+        "name": "Sonic 4 Episode 1",
+        "iconUrl": "https://legacy.livestore.cdns.onelive.me/images/Sonic4Ep1.png",
+        "url": "https://store.live.net.co/game/50",
+    },
+    {
+        "id": 30,
+        "name": "Nokia Climate Mission 3D",
+        "iconUrl": "https://legacy.livestore.cdns.onelive.me/images/ClimateMission3D.png",
+        "url": "https://store.live.net.co/game/30",
+    },
+]
 
 
 def _now_iso():
@@ -776,14 +825,37 @@ def get_games_data(cid):
 def update_games_data(cid, payload):
     if not isinstance(payload, dict) or not isinstance(payload.get("games"), list):
         return None
+    path = os.path.join(GAMES_DIR, f"{cid}.json")
+    existing_list = _read_json(path, [])
+    existing_by_id = {}
+    if isinstance(existing_list, list):
+        for eg in existing_list:
+            if isinstance(eg, dict) and eg.get("id"):
+                try:
+                    existing_by_id[int(eg["id"])] = eg
+                except Exception:
+                    pass
+
     cleaned = []
     seen = set()
     for raw in payload["games"][:MAX_GAMES]:
         g = _sanitize_game(raw)
         if g and g["id"] not in seen:
+            prev = existing_by_id.get(g["id"])
+            if prev:
+                if g["gamerscore"] == 0 and g["totalAchievements"] == 0:
+                    g["achievementsEarned"] = max(0, int(prev.get("achievementsEarned") or 0))
+                    g["totalAchievements"] = max(0, int(prev.get("totalAchievements") or 0))
+                    g["gamerscore"] = max(0, int(prev.get("gamerscore") or 0))
+                    g["totalPossibleGamerscore"] = max(0, int(prev.get("totalPossibleGamerscore") or 0))
+                prev_lp = _clean_str(prev.get("lastPlayed"), 64)
+                if prev_lp and prev_lp > g["lastPlayed"]:
+                    g["lastPlayed"] = prev_lp
+                if not g["imageUrl"] and prev.get("imageUrl"):
+                    g["imageUrl"] = _clean_url(prev.get("imageUrl"))
             seen.add(g["id"])
             cleaned.append(g)
-    _atomic_write_json(os.path.join(GAMES_DIR, f"{cid}.json"), cleaned)
+    _atomic_write_json(path, cleaned)
     return get_games_data(cid)
 
 
@@ -877,6 +949,59 @@ def remove_block(cid, target):
     return blocks
 
 
+def parse_live_store_games_html(page_html):
+    games = []
+    pattern = re.compile(
+        r'<a\s+[^>]*href="/game/(\d+)"[^>]*>.*?<img\s+[^>]*src="([^"]+)"[^>]*>.*?</a>\s*<h2\s+class="app-name"[^>]*>(.*?)</h2>',
+        re.S | re.I,
+    )
+    for match in pattern.finditer(page_html or ""):
+        gid_str, img_src, raw_title = match.groups()
+        title = re.sub(r"<[^>]+>", "", raw_title)
+        title = html_lib.unescape(title).strip()
+        title = re.sub(r"^[★☆]\s*", "", title).strip()
+        icon_url = _clean_url(html_lib.unescape(img_src))
+        gid = int(gid_str)
+        if title and icon_url:
+            games.append(
+                {
+                    "id": gid,
+                    "name": title,
+                    "iconUrl": icon_url,
+                    "url": f"https://store.live.net.co/game/{gid}",
+                }
+            )
+    return games
+
+
+def get_live_store_games():
+    now = time.time()
+    with _lock:
+        if _store_cache["games"] and _store_cache["expires_at"] > now:
+            return _store_cache["games"]
+
+    parsed = None
+    try:
+        req = urllib.request.Request(
+            LIVE_STORE_GAMES_URL,
+            headers={"User-Agent": ONELIVE_USER_AGENT, "Accept": "text/html"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            if resp.status == 200:
+                body = resp.read().decode("utf-8", errors="replace")
+                parsed = parse_live_store_games_html(body)
+    except Exception:
+        parsed = None
+
+    if parsed:
+        with _lock:
+            _store_cache["games"] = parsed
+            _store_cache["expires_at"] = now + STORE_CACHE_TTL
+        return parsed
+    return FALLBACK_STORE_GAMES
+
+
 def get_spotlight_tiles():
     custom = _read_json(os.path.join(DATA_DIR, "spotlight.json"), None)
     if isinstance(custom, dict) and isinstance(custom.get("tiles"), list) and custom["tiles"]:
@@ -901,10 +1026,14 @@ if HAS_FLASK:
         return jsonify({
             "ok": True,
             "service": "games-backend",
-            "version": 6,
+            "version": 7,
             "oneLiveConfigured": _oauth_enabled(),
             "sonaAppId": SONA_APP_ID,
         })
+
+    @bp.route("/store/games", methods=["GET"])
+    def store_games_route():
+        return jsonify({"games": get_live_store_games()})
 
     @bp.route("/auth/config", methods=["GET"])
     def auth_config():
@@ -1227,7 +1356,10 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8") if os.path.isfile(full) else self._send_json(200, {"ok": True})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 6, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 7, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+
+        if path == "/store/games" and method == "GET":
+            return self._send_json(200, {"games": get_live_store_games()})
 
         if path == "/auth/config" and method == "GET":
             return self._send_json(200, {"oauthEnabled": _oauth_enabled()})
