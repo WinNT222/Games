@@ -43,7 +43,11 @@ ONELIVE_WEB_CLIENT_ID = os.environ.get("ONELIVE_WEB_CLIENT_ID", "").strip()
 ONELIVE_WEB_CLIENT_SECRET = os.environ.get("ONELIVE_WEB_CLIENT_SECRET", "").strip()
 ONELIVE_WEB_REDIRECT_URI = os.environ.get("ONELIVE_WEB_REDIRECT_URI", "").strip()
 ONELIVE_USER_AGENT = os.environ.get("ONELIVE_USER_AGENT", "OneLiveGames/1.0")
-SONA_BUILD_URL = "https://360sona.com/sona/v1/avatar/build"
+SONA_SITE = "https://360sona.com"
+SONA_API_BASE = SONA_SITE + "/sona/v1"
+SONA_BUILD_URL = SONA_API_BASE + "/avatar/build"
+SONA_APP_ID = os.environ.get("SONA_APP_ID", "").strip()
+SONA_REDIRECT_URI = os.environ.get("SONA_REDIRECT_URI", "").strip()
 
 MANIFESTS_DIR = os.path.join(DATA_DIR, "manifests")
 PROFILES_DIR = os.path.join(DATA_DIR, "profiles")
@@ -480,7 +484,214 @@ def get_web_session(headers):
         return None
     username = _clean_str(data.get("username") or cid, 64)
     has_avatar = os.path.isfile(os.path.join(MANIFESTS_DIR, f"{cid}.bin"))
-    return {"token": token, "cid": cid, "username": username, "hasAvatar": has_avatar}
+    sona = data.get("sona") if isinstance(data.get("sona"), dict) else None
+    return {
+        "token": token,
+        "cid": cid,
+        "username": username,
+        "hasAvatar": has_avatar,
+        "sonaLinked": bool(sona and sona.get("access")),
+        "sonaUser": _clean_str((sona or {}).get("username") or "", 64),
+        "sonaConfigured": bool(SONA_APP_ID),
+        "_raw": data,
+    }
+
+
+def _session_public(sess):
+    return {
+        "ok": True,
+        "cid": sess["cid"],
+        "username": sess["username"],
+        "hasAvatar": sess["hasAvatar"],
+        "sonaLinked": sess["sonaLinked"],
+        "sonaUser": sess["sonaUser"],
+        "sonaConfigured": sess["sonaConfigured"],
+    }
+
+
+def _save_session_raw(token, data):
+    _atomic_write_json(os.path.join(SESSIONS_DIR, f"{token}.json"), data)
+
+
+def _sona_api(path, body=None, token=None):
+    url = f"{SONA_API_BASE}/{path.lstrip('/')}"
+    headers = {"User-Agent": ONELIVE_USER_AGENT, "Accept": "application/json"}
+    data = None
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, (json.loads(raw) if raw.strip() else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except Exception:
+            parsed = {}
+        return e.code, parsed
+    except Exception:
+        return 0, {}
+
+
+def _default_sona_redirect(headers):
+    if SONA_REDIRECT_URI:
+        return SONA_REDIRECT_URI
+    lower = {k.lower(): v for k, v in (headers or {}).items() if isinstance(v, str)}
+    host = lower.get("x-forwarded-host", "").split(",")[0].strip() or lower.get("host", "").strip()
+    proto = lower.get("x-forwarded-proto", "").split(",")[0].strip() or "https"
+    if not host:
+        return ""
+    return f"{proto}://{host}/sona/callback"
+
+
+def _start_sona_login(web_token, headers):
+    if not SONA_APP_ID:
+        return None, "not_configured"
+    token = (web_token or "").strip().lower()
+    if not TOKEN_RE.match(token):
+        return None, "not_linked"
+    sess_path = os.path.join(SESSIONS_DIR, f"{token}.json")
+    data = _read_json(sess_path, None)
+    if not isinstance(data, dict) or float(data.get("expiresAt", 0)) <= time.time():
+        return None, "not_linked"
+    redirect_uri = _default_sona_redirect(headers)
+    if not redirect_uri:
+        return None, "bad_redirect"
+
+    verifier = _b64url(secrets.token_bytes(48))
+    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    state = _b64url(secrets.token_bytes(24))
+    _atomic_write_json(
+        os.path.join(PAIRS_DIR, f"sona_{state}.json"),
+        {"session": token, "verifier": verifier, "redirect": redirect_uri, "expiresAt": time.time() + 600},
+    )
+    params = urllib.parse.urlencode(
+        {
+            "client": SONA_APP_ID,
+            "redirect": redirect_uri,
+            "method": "S256",
+            "challenge": challenge,
+            "state": state,
+            "scope": "avatar:read",
+        }
+    )
+    return f"{SONA_SITE}/link.html?{params}", None
+
+
+def _finish_sona_callback(code, state):
+    if not SONA_APP_ID or not code or not state or not re.match(r"^[A-Za-z0-9_-]{16,128}$", state):
+        return False
+    state_path = os.path.join(PAIRS_DIR, f"sona_{state}.json")
+    saved = _read_json(state_path, None)
+    _safe_remove(state_path)
+    if not isinstance(saved, dict) or float(saved.get("expiresAt", 0)) <= time.time():
+        return False
+    web_token = str(saved.get("session", "")).strip().lower()
+    if not TOKEN_RE.match(web_token):
+        return False
+    sess_path = os.path.join(SESSIONS_DIR, f"{web_token}.json")
+    sess_data = _read_json(sess_path, None)
+    if not isinstance(sess_data, dict) or float(sess_data.get("expiresAt", 0)) <= time.time():
+        return False
+
+    st, tok = _sona_api(
+        "token",
+        {
+            "grant_type": "authorization_code",
+            "client": SONA_APP_ID,
+            "redirect": saved.get("redirect", ""),
+            "code": code,
+            "verifier": saved.get("verifier", ""),
+        },
+    )
+    if st < 200 or st >= 300 or not isinstance(tok, dict):
+        return False
+    access = tok.get("access_token")
+    expires_in = float(tok.get("expires_in") or 0)
+    if not access or expires_in <= 0:
+        return False
+
+    sess_data["sona"] = {
+        "access": access,
+        "refresh": tok.get("refresh_token") or "",
+        "until": time.time() + expires_in,
+        "username": _clean_str(tok.get("username") or "", 64),
+    }
+    _save_session_raw(web_token, sess_data)
+    return True
+
+
+def _ensure_sona_token(sess):
+    raw = sess.get("_raw")
+    sona = raw.get("sona") if isinstance(raw, dict) else None
+    if not isinstance(sona, dict) or not sona.get("access"):
+        return None, ""
+    if float(sona.get("until") or 0) > time.time() + 60:
+        return sona["access"], _clean_str(sona.get("username") or "", 64)
+    refresh = sona.get("refresh") or ""
+    if not refresh or not SONA_APP_ID:
+        raw.pop("sona", None)
+        _save_session_raw(sess["token"], raw)
+        return None, ""
+    st, tok = _sona_api("token", {"grant_type": "refresh_token", "client": SONA_APP_ID, "refresh_token": refresh})
+    if st < 200 or st >= 300 or not isinstance(tok, dict) or not tok.get("access_token"):
+        if st in (400, 401):
+            raw.pop("sona", None)
+            _save_session_raw(sess["token"], raw)
+        return None, ""
+    sona["access"] = tok["access_token"]
+    sona["refresh"] = tok.get("refresh_token") or refresh
+    sona["until"] = time.time() + float(tok.get("expires_in") or 3600)
+    if tok.get("username"):
+        sona["username"] = _clean_str(tok["username"], 64)
+    raw["sona"] = sona
+    _save_session_raw(sess["token"], raw)
+    return sona["access"], _clean_str(sona.get("username") or "", 64)
+
+
+def _get_sona_slots_for_session(sess):
+    token, uname = _ensure_sona_token(sess)
+    if not token:
+        return False, "", []
+    st, items = _sona_api("slots", None, token)
+    if st == 401:
+        raw = sess.get("_raw") or {}
+        raw.pop("sona", None)
+        _save_session_raw(sess["token"], raw)
+        return False, "", []
+    if st < 200 or st >= 300 or not isinstance(items, list):
+        return False, uname, []
+    valid = []
+    for s in items:
+        if not isinstance(s, dict):
+            continue
+        idx = s.get("idx")
+        manifest = s.get("manifest")
+        if isinstance(idx, int) and 0 <= idx < 20 and isinstance(manifest, str) and len(manifest) >= 1330:
+            valid.append(
+                {
+                    "idx": idx,
+                    "name": _clean_str(s.get("name") or f"Avatar {idx + 1}", 64),
+                    "manifest": manifest,
+                    "at": s.get("at") or 0,
+                }
+            )
+    valid.sort(key=lambda x: x.get("at") or 0, reverse=True)
+    return True, uname, valid
+
+
+def _unlink_sona_for_session(sess):
+    raw = sess.get("_raw") or {}
+    sona = raw.get("sona") if isinstance(raw.get("sona"), dict) else None
+    if sona and sona.get("access"):
+        _sona_api("revoke", {}, sona["access"])
+    raw.pop("sona", None)
+    _save_session_raw(sess["token"], raw)
 
 
 def delete_web_session(headers):
@@ -841,7 +1052,67 @@ if HAS_FLASK:
 
     @bp.route("/health", methods=["GET"])
     def health():
-        return jsonify({"ok": True, "service": "games-backend", "version": 3})
+        return jsonify({"ok": True, "service": "games-backend", "version": 4, "sonaConfigured": bool(SONA_APP_ID)})
+
+    @bp.route("/sona/login", methods=["GET"])
+    def sona_login_route():
+        url, err = _start_sona_login(request.args.get("session", ""), request.headers)
+        if err:
+            return redirect(f"/#sona_err={err}")
+        return redirect(url)
+
+    @bp.route("/sona/callback", methods=["GET"])
+    def sona_callback_route():
+        if request.args.get("error"):
+            return redirect("/#sona_err=denied")
+        ok = _finish_sona_callback(request.args.get("code", ""), request.args.get("state", ""))
+        return redirect("/#sona_ok=1" if ok else "/#sona_err=1")
+
+    @bp.route("/me/sona/slots", methods=["GET", "OPTIONS"])
+    def me_sona_slots_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        sess = get_web_session(request.headers)
+        if not sess:
+            return jsonify({"error": "Not linked"}), 401
+        ok, uname, slots = _get_sona_slots_for_session(sess)
+        if not ok:
+            return jsonify({"error": "360sona session expired"}), 401
+        return jsonify({"ok": True, "sonaUser": uname, "slots": slots})
+
+    @bp.route("/me/sona/use", methods=["POST", "OPTIONS"])
+    def me_sona_use_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        sess = get_web_session(request.headers)
+        if not sess:
+            return jsonify({"error": "Not linked"}), 401
+        payload = request.get_json(silent=True) or {}
+        manifest_str = payload.get("manifest")
+        if not isinstance(manifest_str, str) or not manifest_str.strip():
+            idx = payload.get("idx")
+            ok, _, slots = _get_sona_slots_for_session(sess)
+            if not ok:
+                return jsonify({"error": "360sona not linked"}), 401
+            hit = next((s for s in slots if s["idx"] == idx), None)
+            if not hit:
+                return jsonify({"error": "Avatar slot not found"}), 404
+            manifest_str = hit["manifest"]
+        raw = extract_manifest_bytes(manifest_str.encode("utf-8"), allow_shopping_list=False)
+        if not raw:
+            return jsonify({"error": "Invalid avatar manifest"}), 400
+        _atomic_write_bytes(os.path.join(MANIFESTS_DIR, f"{sess['cid']}.bin"), raw)
+        return jsonify({"ok": True, "cid": sess["cid"], "size": len(raw)})
+
+    @bp.route("/me/sona/unlink", methods=["POST", "OPTIONS"])
+    def me_sona_unlink_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        sess = get_web_session(request.headers)
+        if not sess:
+            return jsonify({"error": "Not linked"}), 401
+        _unlink_sona_for_session(sess)
+        return jsonify({"ok": True})
 
     @bp.route("/auth/config", methods=["GET"])
     def auth_config():
@@ -902,7 +1173,7 @@ if HAS_FLASK:
         sess = get_web_session(request.headers)
         if not sess:
             return jsonify({"error": "Not linked"}), 401
-        return jsonify({"ok": True, "cid": sess["cid"], "username": sess["username"], "hasAvatar": sess["hasAvatar"]})
+        return jsonify(_session_public(sess))
 
     @bp.route("/me/avatar", methods=["PUT", "DELETE", "OPTIONS"])
     def me_avatar_route():
@@ -1156,7 +1427,66 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True, "service": "games-backend", "version": 3})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 3})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 4, "sonaConfigured": bool(SONA_APP_ID)})
+
+        if path == "/sona/login" and method == "GET":
+            url, err = _start_sona_login((query.get("session") or [""])[0], hdrs)
+            self.send_response(302)
+            self.send_header("Location", f"/#sona_err={err}" if err else url)
+            self.end_headers()
+            return
+
+        if path == "/sona/callback" and method == "GET":
+            if (query.get("error") or [""])[0]:
+                self.send_response(302)
+                self.send_header("Location", "/#sona_err=denied")
+                self.end_headers()
+                return
+            ok = _finish_sona_callback((query.get("code") or [""])[0], (query.get("state") or [""])[0])
+            self.send_response(302)
+            self.send_header("Location", "/#sona_ok=1" if ok else "/#sona_err=1")
+            self.end_headers()
+            return
+
+        if path == "/me/sona/slots" and method == "GET":
+            sess = get_web_session(hdrs)
+            if not sess:
+                return self._send_json(401, {"error": "Not linked"})
+            ok, uname, slots = _get_sona_slots_for_session(sess)
+            if not ok:
+                return self._send_json(401, {"error": "360sona session expired"})
+            return self._send_json(200, {"ok": True, "sonaUser": uname, "slots": slots})
+
+        if path == "/me/sona/use" and method == "POST":
+            sess = get_web_session(hdrs)
+            if not sess:
+                return self._send_json(401, {"error": "Not linked"})
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+            except Exception:
+                payload = {}
+            manifest_str = (payload or {}).get("manifest")
+            if not isinstance(manifest_str, str) or not manifest_str.strip():
+                idx = (payload or {}).get("idx")
+                ok, _, slots = _get_sona_slots_for_session(sess)
+                if not ok:
+                    return self._send_json(401, {"error": "360sona not linked"})
+                hit = next((s for s in slots if s["idx"] == idx), None)
+                if not hit:
+                    return self._send_json(404, {"error": "Avatar slot not found"})
+                manifest_str = hit["manifest"]
+            raw = extract_manifest_bytes(manifest_str.encode("utf-8"), allow_shopping_list=False)
+            if not raw:
+                return self._send_json(400, {"error": "Invalid avatar manifest"})
+            _atomic_write_bytes(os.path.join(MANIFESTS_DIR, f"{sess['cid']}.bin"), raw)
+            return self._send_json(200, {"ok": True, "cid": sess["cid"], "size": len(raw)})
+
+        if path == "/me/sona/unlink" and method == "POST":
+            sess = get_web_session(hdrs)
+            if not sess:
+                return self._send_json(401, {"error": "Not linked"})
+            _unlink_sona_for_session(sess)
+            return self._send_json(200, {"ok": True})
 
         if path == "/auth/config" and method == "GET":
             return self._send_json(200, {"oauthEnabled": _oauth_enabled()})
@@ -1213,7 +1543,7 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             sess = get_web_session(hdrs)
             if not sess:
                 return self._send_json(401, {"error": "Not linked"})
-            return self._send_json(200, {"ok": True, "cid": sess["cid"], "username": sess["username"], "hasAvatar": sess["hasAvatar"]})
+            return self._send_json(200, _session_public(sess))
 
         if path == "/me/avatar" and method in ("PUT", "DELETE"):
             sess = get_web_session(hdrs)

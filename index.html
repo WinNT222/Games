@@ -3,564 +3,558 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>avatar · xbox games</title>
+<title>Xbox Games</title>
 <style>
-  :root {
-    --bg: #000;
-    --fg: #fff;
-    --muted: #8c8c8c;
-    --dim: #555;
-    --line: #333;
-    --green: #107C10;
-    --green-hi: #149614;
-    --err: #e05a47;
-  }
-  * { box-sizing: border-box; border-radius: 0; }
+  * { box-sizing: border-box; }
   html, body {
     margin: 0;
     padding: 0;
-    background: var(--bg);
-    color: var(--fg);
-    font: 400 15px/1.45 "Segoe WP", "Segoe UI", -apple-system, sans-serif;
-    -webkit-font-smoothing: antialiased;
+    background: #000;
+    color: #fff;
+    font: 400 16px/1.4 "Segoe WP", "Segoe UI", Arial, sans-serif;
   }
-  .wrap {
-    max-width: 480px;
+  main {
+    max-width: 780px;
     margin: 0 auto;
-    padding: 28px 20px 56px;
-  }
-  .kicker {
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.14em;
-    color: var(--muted);
-    text-transform: uppercase;
+    padding: 28px 24px 60px;
   }
   h1 {
-    margin: 0 0 18px;
+    margin: 0;
     font-size: 56px;
     font-weight: 200;
-    line-height: 1.02;
+    line-height: 1;
     letter-spacing: -0.02em;
   }
-  .pivots {
+  nav {
     display: flex;
     gap: 24px;
-    margin: 0 0 26px;
-    overflow: hidden;
+    margin: 14px 0 32px;
   }
-  .pivot {
+  nav button {
     background: none;
     border: 0;
     padding: 0;
-    margin: 0;
-    color: var(--dim);
-    font: 200 28px/1.1 "Segoe WP", "Segoe UI", sans-serif;
+    color: #666;
+    font: 400 15px/1 "Segoe WP", "Segoe UI", sans-serif;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
     cursor: pointer;
-    text-transform: lowercase;
   }
-  .pivot.active { color: var(--fg); }
-  .pivot:focus-visible { outline: 1px solid var(--fg); outline-offset: 4px; }
+  nav button.on { color: #fff; font-weight: 600; }
   .pane { display: none; }
-  .pane.active { display: block; }
-  p.lead {
-    margin: 0 0 18px;
-    color: #c8c8c8;
-    font-size: 15px;
+  .pane.on { display: block; }
+  .cols {
+    display: flex;
+    gap: 40px;
+    align-items: flex-start;
   }
-  label.fld {
-    display: block;
-    margin: 16px 0 6px;
-    color: var(--muted);
-    font-size: 13px;
-    text-transform: lowercase;
-  }
+  .col-left { flex: 1; min-width: 260px; }
+  .col-right { width: 280px; flex-shrink: 0; text-align: center; }
+  #preview { width: 280px; height: 420px; margin: 0 auto; }
+  .gt { font-size: 34px; font-weight: 200; line-height: 1.1; margin: 0 0 4px; }
+  .meta { color: #999; font-size: 14px; margin: 0 0 22px; }
+  .meta a, a.quiet { color: #999; text-decoration: underline; cursor: pointer; }
+  .meta a:hover, a.quiet:hover { color: #fff; }
+  label { display: block; color: #bbb; font-size: 14px; margin: 0 0 6px; }
   input[type="text"], textarea {
+    display: block;
     width: 100%;
-    background: #141414;
-    color: var(--fg);
-    border: 2px solid #444;
-    padding: 10px 12px;
-    font: 400 15px/1.4 "Segoe WP", "Segoe UI", sans-serif;
+    max-width: 340px;
+    background: #fff;
+    color: #000;
+    border: 0;
+    padding: 9px 11px;
+    font: 400 16px/1.3 "Segoe WP", "Segoe UI", sans-serif;
     outline: none;
   }
-  input[type="text"]:focus, textarea:focus {
-    border-color: var(--fg);
-    background: #1a1a1a;
-  }
-  input.pair-input {
-    font: 400 26px/1.2 Consolas, monospace;
-    letter-spacing: 0.22em;
+  input.code-in {
+    max-width: 180px;
+    font: 400 22px/1.2 Consolas, monospace;
+    letter-spacing: 0.14em;
     text-transform: uppercase;
-    padding: 10px 12px;
-    max-width: 240px;
   }
   textarea {
-    min-height: 112px;
+    max-width: 440px;
+    height: 100px;
+    font: 400 12px/1.35 Consolas, monospace;
     resize: vertical;
-    font: 400 12px/1.4 Consolas, monospace;
   }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 14px;
-  }
+  input[type="file"] { color: #ccc; font-size: 14px; margin: 4px 0 12px; max-width: 100%; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: center; }
   button.btn, a.btn {
     display: inline-block;
-    background: transparent;
-    color: var(--fg);
-    border: 2px solid var(--fg);
-    padding: 8px 18px;
+    background: #107C10;
+    color: #fff;
+    border: 0;
+    padding: 9px 20px;
     font: 400 16px/1.2 "Segoe WP", "Segoe UI", sans-serif;
-    text-transform: lowercase;
     text-decoration: none;
     cursor: pointer;
   }
-  button.btn.primary, a.btn.primary {
-    background: var(--green);
-    border-color: var(--green);
-    color: #fff;
-  }
-  button.btn.primary:hover, a.btn.primary:hover {
-    background: var(--green-hi);
-    border-color: var(--green-hi);
-  }
-  button.btn.muted {
-    border-color: var(--line);
-    color: #ccc;
+  button.btn.sec, a.btn.sec {
+    background: transparent;
+    border: 2px solid #fff;
+    padding: 7px 18px;
   }
   button.btn:disabled { opacity: 0.45; cursor: default; }
-  .tile-row {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    margin: 0 0 20px;
-  }
-  .tile-icon {
-    width: 58px;
-    height: 58px;
-    background: var(--green);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font: 300 28px/1 "Segoe WP", "Segoe UI", sans-serif;
-    color: #fff;
-    flex-shrink: 0;
-    text-transform: uppercase;
-  }
-  .tile-meta { min-width: 0; flex: 1; }
-  .gt {
-    font-size: 24px;
-    font-weight: 300;
-    line-height: 1.1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .sub {
-    color: var(--muted);
-    font-size: 13px;
-    margin-top: 3px;
-  }
-  .drop {
-    display: block;
-    border: 2px dashed #444;
-    padding: 18px 14px;
-    text-align: center;
-    color: #d0d0d0;
-    cursor: pointer;
-    margin-bottom: 10px;
-    text-transform: lowercase;
-  }
-  .drop:hover, .drop.drag { border-color: var(--green); color: #fff; }
-  .drop input { display: none; }
-  .status {
-    margin-top: 14px;
-    font-size: 14px;
-    min-height: 20px;
-  }
-  .status.ok { color: #54c454; }
-  .status.err { color: var(--err); }
-  .code-out {
-    display: none;
-    margin-top: 20px;
-    padding: 16px;
-    border-left: 4px solid var(--green);
-    background: #111;
-  }
-  .code-big {
-    font: 300 42px/1.15 Consolas, monospace;
-    letter-spacing: 0.2em;
-    color: #4cc94c;
-    margin: 4px 0;
-  }
-  .oauth-box {
-    display: none;
-    margin-top: 24px;
-    padding-top: 18px;
-    border-top: 1px solid #222;
-  }
-  .unlink {
+  button.linkbtn {
     background: none;
     border: 0;
-    color: var(--muted);
-    padding: 4px 0;
+    padding: 0;
+    color: #999;
     font: 400 14px "Segoe WP", "Segoe UI", sans-serif;
-    text-transform: lowercase;
-    cursor: pointer;
     text-decoration: underline;
+    cursor: pointer;
   }
-  .foot {
-    margin-top: 40px;
-    padding-top: 14px;
-    border-top: 1px solid #1f1f1f;
-    font-size: 12px;
-    color: #666;
-    display: flex;
-    justify-content: space-between;
+  button.linkbtn:hover { color: #fff; }
+  .msg { margin-top: 12px; font-size: 14px; color: #ccc; min-height: 20px; }
+  .msg.ok { color: #6c6; }
+  .msg.err { color: #f76; }
+  .slots { margin: 8px 0 14px; max-width: 340px; }
+  .slot {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: #ccc;
+    border: 0;
+    border-left: 3px solid transparent;
+    padding: 8px 10px;
+    font: 400 16px/1.2 "Segoe WP", "Segoe UI", sans-serif;
+    cursor: pointer;
   }
-  .foot a { color: #8c8c8c; text-decoration: none; }
-  .foot a:hover { color: #fff; }
+  .slot:hover { color: #fff; }
+  .slot.sel { color: #fff; border-left-color: #107C10; background: #141414; }
+  .alt { margin-top: 24px; }
+  #alt-box { margin-top: 12px; display: none; }
+  .bigcode {
+    margin-top: 16px;
+    font: 300 40px/1.1 Consolas, monospace;
+    letter-spacing: 0.16em;
+    color: #fff;
+  }
+  .credit { margin-top: 8px; font-size: 12px; color: #666; }
+  .credit a { color: #777; text-decoration: none; }
+  .credit a:hover { color: #fff; }
+  @media (max-width: 660px) {
+    .cols { flex-direction: column; }
+    .col-right { width: 100%; }
+    h1 { font-size: 44px; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="kicker">xbox games</div>
-  <h1>avatar</h1>
+<main>
+  <h1>Xbox Games</h1>
+  <nav>
+    <button id="t-avatar" class="on" type="button">Avatar</button>
+    <button id="t-code" type="button">Code</button>
+  </nav>
 
-  <div class="pivots" role="tablist">
-    <button class="pivot active" id="tab-account" type="button">account</button>
-    <button class="pivot" id="tab-code" type="button">send code</button>
-  </div>
-
-  <section class="pane active" id="pane-account">
-    <div id="view-unlinked">
-      <p class="lead">Open Games on your phone &rarr; <strong>360sona</strong> &rarr; <strong>link on web</strong> to bind your One Live account.</p>
-      <label class="fld" for="pair-code">link code</label>
-      <input id="pair-code" class="pair-input" type="text" maxlength="6" autocomplete="off" spellcheck="false" placeholder="A1B2C3">
-      <div class="row">
-        <button id="btn-link" class="btn primary" type="button">link account</button>
+  <section id="p-avatar" class="pane on">
+    <div id="v-link">
+      <p class="meta">Open Games on your phone &rarr; 360sona &rarr; link on web.</p>
+      <label for="pair-in">Link code</label>
+      <input id="pair-in" class="code-in" type="text" maxlength="6" autocomplete="off" spellcheck="false">
+      <div class="actions">
+        <button id="btn-link" class="btn" type="button">Link</button>
       </div>
-      <div id="oauth-box" class="oauth-box">
-        <a id="btn-oauth" class="btn" href="/auth/login">sign in with one live</a>
-      </div>
-      <div id="link-status" class="status"></div>
+      <div id="link-msg" class="msg"></div>
     </div>
 
-    <div id="view-linked" style="display:none">
-      <div class="tile-row">
-        <div class="tile-icon" id="tile-initial">?</div>
-        <div class="tile-meta">
-          <div class="gt" id="acct-name">-</div>
-          <div class="sub" id="acct-sub">-</div>
+    <div id="v-acct" style="display:none">
+      <div class="cols">
+        <div class="col-left">
+          <div class="gt" id="acct-gt"></div>
+          <p class="meta"><span id="acct-state"></span> &middot; <button id="btn-logout" class="linkbtn" type="button">Sign out</button></p>
+
+          <div id="sona-off">
+            <div class="actions">
+              <a id="btn-sona-login" class="btn" href="#">Sign in with 360sona</a>
+            </div>
+            <p id="sona-unconf" class="msg" style="display:none">Set <code>SONA_APP_ID</code> on Railway to turn on 360sona sign-in.</p>
+          </div>
+
+          <div id="sona-on" style="display:none">
+            <label>Saved avatars on <span id="sona-user">360sona</span></label>
+            <div id="slots" class="slots"></div>
+            <div class="actions">
+              <button id="btn-use-slot" class="btn" type="button" disabled>Use this avatar</button>
+              <button id="btn-sona-unlink" class="linkbtn" type="button">Disconnect 360sona</button>
+            </div>
+          </div>
+
+          <div id="acct-msg" class="msg"></div>
+
+          <div class="alt">
+            <button id="btn-alt" class="linkbtn" type="button">Upload a file or code instead</button>
+            <div id="alt-box">
+              <input id="acct-file" type="file" accept=".txt,.bin,.json">
+              <textarea id="acct-text" placeholder="360sona code or shopping list"></textarea>
+              <div class="actions">
+                <button id="btn-save-file" class="btn sec" type="button">Save</button>
+                <button id="btn-rm" class="linkbtn" type="button" style="display:none">Remove avatar</button>
+              </div>
+            </div>
+          </div>
         </div>
-        <button id="btn-unlink" class="unlink" type="button">unlink</button>
-      </div>
 
-      <label class="drop" id="acct-drop">
-        <span id="acct-drop-label">choose .txt or .bin file</span>
-        <input id="acct-file" type="file" accept=".txt,.bin,.json">
-      </label>
-      <label class="fld" for="acct-text">or paste 360sona code / shopping list</label>
-      <textarea id="acct-text" placeholder="360sona avatar v1..."></textarea>
-
-      <div class="row">
-        <button id="btn-save-avatar" class="btn primary" type="button">save avatar</button>
-        <button id="btn-remove-avatar" class="btn muted" type="button" style="display:none">remove</button>
+        <div class="col-right">
+          <div id="preview"></div>
+          <div class="credit"><a href="https://360sona.com/" target="_blank" rel="noopener">360sona</a></div>
+        </div>
       </div>
-      <div id="acct-status" class="status"></div>
     </div>
   </section>
 
-  <section class="pane" id="pane-code">
-    <p class="lead">Generate a 15-minute code to type into Games on Windows Phone 8.1.</p>
-    <label class="drop" id="code-drop">
-      <span id="code-drop-label">choose .txt or .bin file</span>
-      <input id="code-file" type="file" accept=".txt,.bin,.json">
-    </label>
-    <label class="fld" for="code-text">or paste 360sona code / shopping list</label>
-    <textarea id="code-text" placeholder="360sona avatar v1..."></textarea>
-    <div class="row">
-      <button id="btn-make-code" class="btn primary" type="button">get 6-char code</button>
+  <section id="p-code" class="pane">
+    <p class="meta">Make a 15-minute code for your phone.</p>
+    <input id="code-file" type="file" accept=".txt,.bin,.json">
+    <textarea id="code-text" placeholder="360sona code or shopping list"></textarea>
+    <div class="actions">
+      <button id="btn-code" class="btn" type="button">Get code</button>
     </div>
-    <div id="code-status" class="status"></div>
-    <div id="code-out" class="code-out">
-      <div class="sub">enter in games &rarr; 360sona &rarr; apply</div>
-      <div id="code-big" class="code-big"></div>
-      <div class="sub">expires in 15 minutes</div>
-    </div>
+    <div id="code-msg" class="msg"></div>
+    <div id="code-val" class="bigcode" style="display:none"></div>
   </section>
+</main>
 
-  <div class="foot">
-    <span>wp8.1 games hub</span>
-    <a href="https://360sona.com/" target="_blank" rel="noopener">360sona.com</a>
-  </div>
-</div>
-
+<script src="https://360sona.com/sona-runtime.js"></script>
 <script>
 (function () {
-  var SESSION_KEY = "xbx_web_session";
-  var tabAccount = document.getElementById("tab-account");
-  var tabCode = document.getElementById("tab-code");
-  var paneAccount = document.getElementById("pane-account");
-  var paneCode = document.getElementById("pane-code");
+  var KEY = "xbx_web_session";
+  var tAv = document.getElementById("t-avatar");
+  var tCd = document.getElementById("t-code");
+  var pAv = document.getElementById("p-avatar");
+  var pCd = document.getElementById("p-code");
 
-  function showTab(name) {
-    var isCode = name === "code";
-    tabAccount.classList.toggle("active", !isCode);
-    tabCode.classList.toggle("active", isCode);
-    paneAccount.classList.toggle("active", !isCode);
-    paneCode.classList.toggle("active", isCode);
+  function tab(which) {
+    var cd = which === "code";
+    tAv.className = cd ? "" : "on";
+    tCd.className = cd ? "on" : "";
+    pAv.className = cd ? "pane" : "pane on";
+    pCd.className = cd ? "pane on" : "pane";
   }
-  tabAccount.addEventListener("click", function () { showTab("account"); });
-  tabCode.addEventListener("click", function () { showTab("code"); });
+  tAv.onclick = function () { tab("avatar"); };
+  tCd.onclick = function () { tab("code"); };
 
-  function setStatus(el, msg, kind) {
-    el.textContent = msg || "";
-    el.className = "status" + (kind ? " " + kind : "");
+  function say(id, text, cls) {
+    var el = document.getElementById(id);
+    el.textContent = text || "";
+    el.className = "msg" + (cls ? " " + cls : "");
   }
 
-  function wireFilePicker(dropId, inputId, labelId, textareaId, stateObj) {
-    var drop = document.getElementById(dropId);
-    var input = document.getElementById(inputId);
-    var label = document.getElementById(labelId);
-    var area = document.getElementById(textareaId);
-
-    async function loadFile(f) {
-      if (!f) { stateObj.bytes = null; label.textContent = "choose .txt or .bin file"; return; }
-      var buf = new Uint8Array(await f.arrayBuffer());
-      label.textContent = f.name + " (" + f.size + " bytes)";
-      if (buf.length === 1000) {
-        stateObj.bytes = buf;
-        area.value = "";
-      } else {
-        stateObj.bytes = null;
-        area.value = new TextDecoder("utf-8").decode(buf);
-      }
+  var rt = null;
+  var rtReady = null;
+  var lastShown = null;
+  function showPreview(manifestB64) {
+    if (!manifestB64 || typeof SonaRuntime === "undefined" || manifestB64 === lastShown) { return; }
+    lastShown = manifestB64;
+    if (!rt) {
+      try {
+        rt = new SonaRuntime(document.getElementById("preview"));
+        rtReady = rt.ready.then(function () { return rt.drag(true); }).catch(function () {});
+      } catch (e) { return; }
     }
-
-    input.addEventListener("change", function () {
-      loadFile(input.files && input.files[0]);
-    });
-    drop.addEventListener("dragover", function (e) { e.preventDefault(); drop.classList.add("drag"); });
-    drop.addEventListener("dragleave", function () { drop.classList.remove("drag"); });
-    drop.addEventListener("drop", function (e) {
-      e.preventDefault();
-      drop.classList.remove("drag");
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
-        loadFile(e.dataTransfer.files[0]);
-      }
-    });
-    area.addEventListener("input", function () {
-      if (area.value.trim().length > 0) { stateObj.bytes = null; }
-    });
+    rtReady.then(function () { return rt.avatar(manifestB64); }).then(function () { return rt.shot("full"); }).catch(function () {});
   }
 
-  var acctPick = { bytes: null };
-  var codePick = { bytes: null };
-  wireFilePicker("acct-drop", "acct-file", "acct-drop-label", "acct-text", acctPick);
-  wireFilePicker("code-drop", "code-file", "code-drop-label", "code-text", codePick);
+  function bytesToB64(u8) {
+    var s = "";
+    for (var i = 0; i < u8.length; i++) { s += String.fromCharCode(u8[i]); }
+    return btoa(s);
+  }
 
-  var viewUnlinked = document.getElementById("view-unlinked");
-  var viewLinked = document.getElementById("view-linked");
-  var pairInput = document.getElementById("pair-code");
-  var btnLink = document.getElementById("btn-link");
-  var linkStatus = document.getElementById("link-status");
-  var btnUnlink = document.getElementById("btn-unlink");
-  var btnSave = document.getElementById("btn-save-avatar");
-  var btnRemove = document.getElementById("btn-remove-avatar");
-  var acctStatus = document.getElementById("acct-status");
-  var acctName = document.getElementById("acct-name");
-  var acctSub = document.getElementById("acct-sub");
-  var tileInitial = document.getElementById("tile-initial");
+  function loadCurrentPreview(cid) {
+    fetch("/manifest/" + cid).then(function (r) {
+      if (!r.ok) { return null; }
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      if (buf && buf.byteLength === 1000) {
+        showPreview(bytesToB64(new Uint8Array(buf)));
+      }
+    }).catch(function () {});
+  }
 
-  var currentUser = null;
+  var user = null;
+  var slots = [];
+  var pickedSlot = null;
+  var acctFileBytes = null;
+  var codeFileBytes = null;
 
-  function renderUser(user) {
-    currentUser = user;
-    if (!user) {
-      viewUnlinked.style.display = "block";
-      viewLinked.style.display = "none";
+  document.getElementById("acct-file").onchange = async function (e) {
+    var f = e.target.files && e.target.files[0];
+    if (!f) { acctFileBytes = null; return; }
+    var buf = new Uint8Array(await f.arrayBuffer());
+    if (buf.length === 1000) {
+      acctFileBytes = buf;
+      document.getElementById("acct-text").value = "";
+      showPreview(bytesToB64(buf));
+    } else {
+      acctFileBytes = null;
+      document.getElementById("acct-text").value = new TextDecoder("utf-8").decode(buf);
+    }
+  };
+  document.getElementById("code-file").onchange = async function (e) {
+    var f = e.target.files && e.target.files[0];
+    if (!f) { codeFileBytes = null; return; }
+    var buf = new Uint8Array(await f.arrayBuffer());
+    if (buf.length === 1000) {
+      codeFileBytes = buf;
+      document.getElementById("code-text").value = "";
+    } else {
+      codeFileBytes = null;
+      document.getElementById("code-text").value = new TextDecoder("utf-8").decode(buf);
+    }
+  };
+
+  document.getElementById("btn-alt").onclick = function () {
+    var box = document.getElementById("alt-box");
+    box.style.display = box.style.display === "block" ? "none" : "block";
+  };
+
+  function renderUser(u) {
+    user = u;
+    var tok = localStorage.getItem(KEY) || "";
+    document.getElementById("v-link").style.display = u ? "none" : "block";
+    document.getElementById("v-acct").style.display = u ? "block" : "none";
+    if (!u) { return; }
+
+    document.getElementById("acct-gt").textContent = u.username || u.cid;
+    document.getElementById("acct-state").textContent = u.hasAvatar ? "360sona avatar active" : "default avatar";
+    document.getElementById("btn-rm").style.display = u.hasAvatar ? "inline-block" : "none";
+    document.getElementById("btn-sona-login").href = "/sona/login?session=" + encodeURIComponent(tok);
+    document.getElementById("btn-sona-login").style.display = u.sonaConfigured ? "inline-block" : "none";
+    document.getElementById("sona-unconf").style.display = u.sonaConfigured ? "none" : "block";
+    document.getElementById("sona-off").style.display = u.sonaLinked ? "none" : "block";
+    document.getElementById("sona-on").style.display = u.sonaLinked ? "block" : "none";
+
+    if (u.hasAvatar && !pickedSlot) { loadCurrentPreview(u.cid); }
+    if (u.sonaLinked) { loadSlots(); }
+  }
+
+  function renderSlots() {
+    var el = document.getElementById("slots");
+    el.innerHTML = "";
+    var useBtn = document.getElementById("btn-use-slot");
+    if (!slots.length) {
+      el.innerHTML = "<div class='meta'>No saved avatars on 360sona yet.</div>";
+      useBtn.disabled = true;
       return;
     }
-    viewUnlinked.style.display = "none";
-    viewLinked.style.display = "block";
-    var name = user.username || user.cid;
-    acctName.textContent = name;
-    tileInitial.textContent = name.charAt(0).toUpperCase();
-    acctSub.textContent = user.cid + (user.hasAvatar ? " \u00b7 360sona active" : " \u00b7 no avatar set");
-    btnRemove.style.display = user.hasAvatar ? "inline-block" : "none";
+    slots.forEach(function (s) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "slot" + (pickedSlot && pickedSlot.idx === s.idx ? " sel" : "");
+      b.textContent = s.name || ("Avatar " + (s.idx + 1));
+      b.onclick = function () {
+        pickedSlot = s;
+        renderSlots();
+        showPreview(s.manifest);
+      };
+      el.appendChild(b);
+    });
+    useBtn.disabled = !pickedSlot;
   }
 
-  async function refreshSession() {
-    var tok = localStorage.getItem(SESSION_KEY) || "";
-    if (!tok) { renderUser(null); return; }
-    try {
-      var r = await fetch("/me", { headers: { "X-Web-Session": tok } });
-      if (!r.ok) {
-        localStorage.removeItem(SESSION_KEY);
-        renderUser(null);
-        return;
+  function loadSlots() {
+    var tok = localStorage.getItem(KEY) || "";
+    fetch("/me/sona/slots", { headers: { "X-Web-Session": tok } }).then(function (r) {
+      if (r.status === 401) {
+        user.sonaLinked = false;
+        renderUser(user);
+        return null;
       }
-      renderUser(await r.json());
-    } catch (e) {
-      renderUser(null);
-    }
+      return r.json();
+    }).then(function (d) {
+      if (!d) { return; }
+      document.getElementById("sona-user").textContent = d.sonaUser || "360sona";
+      slots = d.slots || [];
+      if (slots.length && !pickedSlot) {
+        pickedSlot = slots[0];
+        showPreview(pickedSlot.manifest);
+      }
+      renderSlots();
+    }).catch(function () {});
   }
 
-  async function claimCode(raw) {
+  function refresh() {
+    var tok = localStorage.getItem(KEY) || "";
+    if (!tok) { renderUser(null); return; }
+    fetch("/me", { headers: { "X-Web-Session": tok } }).then(function (r) {
+      if (!r.ok) { localStorage.removeItem(KEY); return null; }
+      return r.json();
+    }).then(function (d) {
+      renderUser(d);
+    }).catch(function () {
+      renderUser(null);
+    });
+  }
+
+  function claim(raw) {
     var code = (raw || "").trim().toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) {
-      setStatus(linkStatus, "enter the 6-character code from your phone.", "err");
+      say("link-msg", "Enter the 6-character code from your phone.", "err");
       return;
     }
-    btnLink.disabled = true;
-    setStatus(linkStatus, "linking...", "");
-    try {
-      var r = await fetch("/pair/claim", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: code })
-      });
-      var d = await r.json().catch(function () { return {}; });
-      if (!r.ok) { throw new Error(d.error || "invalid or expired code"); }
-      localStorage.setItem(SESSION_KEY, d.token);
-      pairInput.value = "";
-      setStatus(linkStatus, "", "");
-      setStatus(acctStatus, "linked to " + (d.username || d.cid) + ".", "ok");
-      renderUser(d);
-    } catch (e) {
-      setStatus(linkStatus, e.message, "err");
-    } finally {
-      btnLink.disabled = false;
-    }
+    var btn = document.getElementById("btn-link");
+    btn.disabled = true;
+    say("link-msg", "Linking...", "");
+    fetch("/pair/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code })
+    }).then(function (r) {
+      return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+    }).then(function (res) {
+      if (!res.ok) { throw new Error(res.d.error || "Invalid or expired code."); }
+      localStorage.setItem(KEY, res.d.token);
+      document.getElementById("pair-in").value = "";
+      say("link-msg", "", "");
+      refresh();
+    }).catch(function (e) {
+      say("link-msg", e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+    });
   }
 
-  btnLink.addEventListener("click", function () { claimCode(pairInput.value); });
-  pairInput.addEventListener("keydown", function (e) {
-    if (e.key === "Enter") { claimCode(pairInput.value); }
-  });
+  document.getElementById("btn-link").onclick = function () { claim(document.getElementById("pair-in").value); };
+  document.getElementById("pair-in").onkeydown = function (e) { if (e.key === "Enter") { claim(this.value); } };
 
-  btnUnlink.addEventListener("click", async function () {
-    var tok = localStorage.getItem(SESSION_KEY) || "";
-    if (tok) {
-      await fetch("/me/logout", { method: "POST", headers: { "X-Web-Session": tok } }).catch(function () {});
-    }
-    localStorage.removeItem(SESSION_KEY);
-    setStatus(acctStatus, "", "");
+  document.getElementById("btn-logout").onclick = function () {
+    var tok = localStorage.getItem(KEY) || "";
+    if (tok) { fetch("/me/logout", { method: "POST", headers: { "X-Web-Session": tok } }).catch(function () {}); }
+    localStorage.removeItem(KEY);
+    pickedSlot = null;
+    slots = [];
     renderUser(null);
-  });
+  };
 
-  btnSave.addEventListener("click", async function () {
-    var tok = localStorage.getItem(SESSION_KEY) || "";
-    var area = document.getElementById("acct-text");
-    var body = acctPick.bytes ? acctPick.bytes : area.value;
+  document.getElementById("btn-use-slot").onclick = function () {
+    if (!pickedSlot) { return; }
+    var tok = localStorage.getItem(KEY) || "";
+    var btn = this;
+    btn.disabled = true;
+    say("acct-msg", "Saving...", "");
+    fetch("/me/sona/use", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Web-Session": tok },
+      body: JSON.stringify({ idx: pickedSlot.idx, manifest: pickedSlot.manifest })
+    }).then(function (r) {
+      return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+    }).then(function (res) {
+      if (!res.ok) { throw new Error(res.d.error || "Could not save avatar."); }
+      user.hasAvatar = true;
+      document.getElementById("acct-state").textContent = "360sona avatar active";
+      document.getElementById("btn-rm").style.display = "inline-block";
+      say("acct-msg", "Saved. Reopen Games on your phone to see it.", "ok");
+    }).catch(function (e) {
+      say("acct-msg", e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  };
+
+  document.getElementById("btn-sona-unlink").onclick = function () {
+    var tok = localStorage.getItem(KEY) || "";
+    fetch("/me/sona/unlink", { method: "POST", headers: { "X-Web-Session": tok } }).then(function () {
+      pickedSlot = null;
+      slots = [];
+      user.sonaLinked = false;
+      renderUser(user);
+      say("acct-msg", "Disconnected from 360sona.", "");
+    }).catch(function () {});
+  };
+
+  document.getElementById("btn-save-file").onclick = function () {
+    var tok = localStorage.getItem(KEY) || "";
+    var body = acctFileBytes ? acctFileBytes : document.getElementById("acct-text").value;
     if (!body || (typeof body === "string" && !body.trim())) {
-      setStatus(acctStatus, "choose a file or paste a 360sona code first.", "err");
+      say("acct-msg", "Pick a file or paste a code.", "err");
       return;
     }
-    btnSave.disabled = true;
-    setStatus(acctStatus, "saving...", "");
-    try {
-      var r = await fetch("/me/avatar", {
-        method: "PUT",
-        headers: {
-          "X-Web-Session": tok,
-          "Content-Type": acctPick.bytes ? "application/octet-stream" : "text/plain; charset=utf-8"
-        },
-        body: body
-      });
-      var d = await r.json().catch(function () { return {}; });
-      if (!r.ok) { throw new Error(d.error || "could not save avatar"); }
-      currentUser.hasAvatar = true;
-      renderUser(currentUser);
-      setStatus(acctStatus, "saved for " + (currentUser.username || currentUser.cid) + ". refresh or reopen games.", "ok");
-    } catch (e) {
-      setStatus(acctStatus, e.message, "err");
-    } finally {
-      btnSave.disabled = false;
-    }
-  });
+    var btn = this;
+    btn.disabled = true;
+    say("acct-msg", "Saving...", "");
+    fetch("/me/avatar", {
+      method: "PUT",
+      headers: {
+        "X-Web-Session": tok,
+        "Content-Type": acctFileBytes ? "application/octet-stream" : "text/plain; charset=utf-8"
+      },
+      body: body
+    }).then(function (r) {
+      return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+    }).then(function (res) {
+      if (!res.ok) { throw new Error(res.d.error || "Could not save avatar."); }
+      user.hasAvatar = true;
+      document.getElementById("acct-state").textContent = "360sona avatar active";
+      document.getElementById("btn-rm").style.display = "inline-block";
+      loadCurrentPreview(user.cid);
+      say("acct-msg", "Saved. Reopen Games on your phone to see it.", "ok");
+    }).catch(function (e) {
+      say("acct-msg", e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  };
 
-  btnRemove.addEventListener("click", async function () {
-    var tok = localStorage.getItem(SESSION_KEY) || "";
-    btnRemove.disabled = true;
-    setStatus(acctStatus, "removing...", "");
-    try {
-      var r = await fetch("/me/avatar", { method: "DELETE", headers: { "X-Web-Session": tok } });
-      if (!r.ok) { throw new Error("could not remove avatar"); }
-      currentUser.hasAvatar = false;
-      renderUser(currentUser);
-      setStatus(acctStatus, "avatar removed.", "ok");
-    } catch (e) {
-      setStatus(acctStatus, e.message, "err");
-    } finally {
-      btnRemove.disabled = false;
-    }
-  });
+  document.getElementById("btn-rm").onclick = function () {
+    var tok = localStorage.getItem(KEY) || "";
+    fetch("/me/avatar", { method: "DELETE", headers: { "X-Web-Session": tok } }).then(function (r) {
+      if (!r.ok) { throw new Error("Could not remove avatar."); }
+      user.hasAvatar = false;
+      document.getElementById("acct-state").textContent = "default avatar";
+      document.getElementById("btn-rm").style.display = "none";
+      say("acct-msg", "Avatar removed.", "ok");
+    }).catch(function (e) {
+      say("acct-msg", e.message, "err");
+    });
+  };
 
-  var btnMakeCode = document.getElementById("btn-make-code");
-  var codeStatus = document.getElementById("code-status");
-  var codeOut = document.getElementById("code-out");
-  var codeBig = document.getElementById("code-big");
-
-  btnMakeCode.addEventListener("click", async function () {
-    var area = document.getElementById("code-text");
-    var body = codePick.bytes ? codePick.bytes : area.value;
+  document.getElementById("btn-code").onclick = function () {
+    var body = codeFileBytes ? codeFileBytes : document.getElementById("code-text").value;
     if (!body || (typeof body === "string" && !body.trim())) {
-      setStatus(codeStatus, "choose a file or paste a 360sona code first.", "err");
+      say("code-msg", "Pick a file or paste a code.", "err");
       return;
     }
-    btnMakeCode.disabled = true;
-    codeOut.style.display = "none";
-    setStatus(codeStatus, "creating code...", "");
-    try {
-      var r = await fetch("/code", {
-        method: "POST",
-        headers: {
-          "Content-Type": codePick.bytes ? "application/octet-stream" : "text/plain; charset=utf-8"
-        },
-        body: body
-      });
-      var d = await r.json().catch(function () { return {}; });
-      if (!r.ok) { throw new Error(d.error || "could not create code"); }
-      setStatus(codeStatus, "", "");
-      codeBig.textContent = d.code;
-      codeOut.style.display = "block";
-    } catch (e) {
-      setStatus(codeStatus, e.message, "err");
-    } finally {
-      btnMakeCode.disabled = false;
-    }
-  });
-
-  fetch("/auth/config").then(function (r) { return r.json(); }).then(function (cfg) {
-    if (cfg && cfg.oauthEnabled) {
-      document.getElementById("oauth-box").style.display = "block";
-    }
-  }).catch(function () {});
+    var btn = this;
+    var out = document.getElementById("code-val");
+    btn.disabled = true;
+    out.style.display = "none";
+    say("code-msg", "Working...", "");
+    fetch("/code", {
+      method: "POST",
+      headers: { "Content-Type": codeFileBytes ? "application/octet-stream" : "text/plain; charset=utf-8" },
+      body: body
+    }).then(function (r) {
+      return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+    }).then(function (res) {
+      if (!res.ok) { throw new Error(res.d.error || "Could not create code."); }
+      say("code-msg", "Enter this in Games \u2192 360sona:", "ok");
+      out.textContent = res.d.code;
+      out.style.display = "block";
+    }).catch(function (e) {
+      say("code-msg", e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  };
 
   var hash = location.hash.slice(1);
   if (hash) {
     history.replaceState(null, "", location.pathname);
-    if (hash === "code") {
-      showTab("code");
-      refreshSession();
-    } else if (hash.indexOf("session=") === 0) {
-      localStorage.setItem(SESSION_KEY, hash.slice(8));
-      refreshSession();
-    } else if (hash.indexOf("pair=") === 0) {
-      pairInput.value = hash.slice(5).toUpperCase();
-      claimCode(pairInput.value);
-    } else if (hash === "auth_error=1") {
-      setStatus(linkStatus, "one live sign-in failed. try again.", "err");
-      refreshSession();
-    } else {
-      refreshSession();
-    }
+    if (hash === "code") { tab("code"); refresh(); }
+    else if (hash.indexOf("pair=") === 0) { claim(hash.slice(5)); }
+    else if (hash === "sona_ok=1") { say("acct-msg", "Signed in to 360sona.", "ok"); refresh(); }
+    else if (hash.indexOf("sona_err=") === 0) {
+      var reason = hash.slice(9);
+      say("acct-msg", reason === "not_configured" ? "Set SONA_APP_ID on Railway first." : "360sona sign-in didn't finish.", "err");
+      refresh();
+    } else { refresh(); }
   } else {
-    refreshSession();
+    refresh();
   }
 })();
 </script>
