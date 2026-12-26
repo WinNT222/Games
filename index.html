@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OneLive Games Avatar Server</title>
+<style>
+body{max-width:40rem;margin:6vh auto;padding:0 18px;font:17px/1.55 "Segoe UI",sans-serif;color:#222;background:#f7f7f7}
+main{background:#fff;padding:28px;border-top:4px solid #107c10;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+h1{font-weight:400;margin:0 0 8px}a{color:#107c10}.btn{display:inline-block;margin-top:12px;padding:10px 18px;background:#107c10;color:#fff;text-decoration:none}
+code{background:#eee;padding:2px 5px;font-size:.92em}
+</style>
+</head>
+<body>
+<main>
+<h1>OneLive Games Avatar Server</h1>
+<p>Stores published 360sona avatar images and 3D Xbox 360 manifests for OneLive Games on Windows Phone 8.1 and Windows 8.1.</p>
+<p><a class="btn" href="/send">Send avatar to phone (6-char code)</a></p>
+<h2>Routes</h2>
+<ul>
+<li><code>GET /manifest/:cid</code> &mdash; raw 1000-byte Xbox 360 manifest (<code>?format=base64</code> or <code>?format=json</code>)</li>
+<li><code>PUT / DELETE /manifest/:cid</code> &mdash; update/remove your own manifest (One Live auth)</li>
+<li><code>GET / POST / PUT / DELETE /avatar/:cid</code> &mdash; PC avatar publish flow (also stores 3D manifest via <code>X-Avatar-Manifest</code>)</li>
+<li><code>POST /code</code> &amp; <code>GET /code/:code</code> &mdash; 15-minute 6-character transfer codes</li>
+<li><code>GET /spotlight</code> &mdash; optional Spotlight tile feed</li>
+</ul>
+<p><a href="https://360sona.com/">Powered by 360sona</a></p>
+</main>
+</body>
+</html>

@@ -32,7 +32,7 @@ except ImportError:
     HAS_FLASK = False
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PUBLIC_DIR = os.path.join(BASE_DIR, "public")
+PUBLIC_DIR = BASE_DIR
 DATA_DIR = os.environ.get("DATA_DIR") or (
     "/data" if os.path.isdir("/data") else os.path.join(BASE_DIR, "data", "games_hub")
 )
@@ -951,6 +951,14 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             full = os.path.join(PUBLIC_DIR, "send.html")
             data = open(full, "rb").read() if os.path.isfile(full) else _SEND_FALLBACK_HTML.encode("utf-8")
             return self._send_bytes(200, data, "text/html; charset=utf-8")
+
+        if path == "/publish.html" and method == "GET":
+            full = os.path.join(PUBLIC_DIR, "publish.html")
+            return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8") if os.path.isfile(full) else self._send_json(404, {"error": "Not found"})
+
+        if path == "/publish.js" and method == "GET":
+            full = os.path.join(PUBLIC_DIR, "publish.js")
+            return self._send_bytes(200, open(full, "rb").read(), "application/javascript; charset=utf-8") if os.path.isfile(full) else self._send_json(404, {"error": "Not found"})
 
         if path == "/code" and method == "POST":
             raw = extract_manifest_bytes(self._read_body())
