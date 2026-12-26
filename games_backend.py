@@ -45,6 +45,8 @@ SONA_APP_ID = os.environ.get("SONA_APP_ID", "xbxavatars").strip() or "xbxavatars
 SONA_REDIRECT_URI = os.environ.get("SONA_REDIRECT_URI", "").strip()
 LIVE_STORE_GAMES_URL = "https://store.live.net.co/games"
 STORE_CACHE_TTL = 900
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "https://xbx.up.railway.app").strip().rstrip("/") or "https://xbx.up.railway.app"
+TITLE_ASSETS_PATH = os.path.join(BASE_DIR, "title_assets.json")
 
 MANIFESTS_DIR = os.path.join(DATA_DIR, "manifests")
 PROFILES_DIR = os.path.join(DATA_DIR, "profiles")
@@ -54,6 +56,8 @@ HIDDEN_DIR = os.path.join(DATA_DIR, "hidden")
 BLOCKS_DIR = os.path.join(DATA_DIR, "blocks")
 OAUTH_DIR = os.path.join(DATA_DIR, "oauth")
 SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
+PENDING_SYNC_DIR = os.path.join(DATA_DIR, "pending_sync")
+USER_CIDS_PATH = os.path.join(DATA_DIR, "user_cids.json")
 
 for _d in (
     MANIFESTS_DIR,
@@ -64,6 +68,7 @@ for _d in (
     BLOCKS_DIR,
     OAUTH_DIR,
     SESSIONS_DIR,
+    PENDING_SYNC_DIR,
 ):
     os.makedirs(_d, exist_ok=True)
 
@@ -81,6 +86,33 @@ MAX_ACHIEVEMENTS = 200
 _lock = threading.Lock()
 _owner_cache = {}  # (token_hash, cid) -> (username, expires_at)
 _store_cache = {"games": None, "expires_at": 0.0}
+_TITLE_ASSETS = None
+
+TITLE_CATALOG = [
+    {
+        "titleId": 1481115675,  # 0x5848081B
+        "slug": "doodlejump",
+        "name": "Doodle Jump",
+        "productId": "3a1fabb3-4a70-e011-81d2-78e7d1fa76f8",
+        "aliases": ["doodle jump"],
+        "gameUrl": "https://store.live.net.co/games",
+        "achievements": [
+            {"key": "DOJ_SPRING_SHOES_JUMPER", "name": "Spring Shoes Jumper", "gamerscore": 5, "description": "Jumped with spring shoes without falling", "icon": "ach_0.png"},
+            {"key": "DOJ_SERIAL_SPRINGER", "name": "Serial Springer", "gamerscore": 5, "description": "Jumped on 3 springs in a row", "icon": "ach_1.png"},
+            {"key": "DOJ_SUPER_SERIAL_SPRINGER", "name": "Super Serial Springer", "gamerscore": 10, "description": "Jump on 5 springs in a row", "icon": "ach_2.png"},
+            {"key": "DOJ_MONSTER_BOUNCER", "name": "Monster Bouncer", "gamerscore": 10, "description": "Jump on 10 monsters in a game", "icon": "ach_3.png"},
+            {"key": "DOJ_SUPER_MONSTER_BOUNCER", "name": "Super Monster Bouncer", "gamerscore": 20, "description": "Jump on 30 monsters in one game", "icon": "ach_4.png"},
+            {"key": "DOJ_CONFLICT_AVOIDER", "name": "Conflict Avoider", "gamerscore": 10, "description": "Jump past 10 monsters in one game", "icon": "ach_5.png"},
+            {"key": "DOJ_SUPER_CONFLICT_AVOIDER", "name": "Super Conflict Avoider", "gamerscore": 20, "description": "Jump past 30 monsters in one game", "icon": "ach_6.png"},
+            {"key": "DOJ_SHARP_SHOOTER", "name": "Sharp Shooter", "gamerscore": 10, "description": "Shoot 5 monsters in a row without missing", "icon": "ach_7.png"},
+            {"key": "DOJ_SUPER_SHARP_SHOOTER", "name": "Super Sharp Shooter", "gamerscore": 15, "description": "Shoot 10 monsters in a row without missing", "icon": "ach_8.png"},
+            {"key": "DOJ_PROPELLERHEAD", "name": "Propellerhead", "gamerscore": 10, "description": "Fly 3 propellerhats in one game", "icon": "ach_9.png"},
+            {"key": "DOJ_JETPACK_RIDER", "name": "Jetpack Rider", "gamerscore": 10, "description": "Fly 3 jetpacks in one game", "icon": "ach_10.png"},
+            {"key": "DOJ_OLD_FASHIONED_JUMPER", "name": "Old-fashioned Jumper", "gamerscore": 15, "description": "Jump past 3 jetpacks without picking them", "icon": "ach_11.png"},
+            {"key": "DOJ_UFO_ABDUCTION_SURVIVOR", "name": "UFO abduction survivor", "gamerscore": 60, "description": "Survive UFO abduction", "icon": "ach_12.png"},
+        ],
+    },
+]
 
 FALLBACK_STORE_GAMES = [
     {
@@ -297,6 +329,271 @@ def extract_manifest_bytes(raw_bytes):
     return None
 
 
+def _get_title_asset(slug, asset):
+    global _TITLE_ASSETS
+    if not slug or not asset or "/" in slug or "\\" in slug or "/" in asset or "\\" in asset:
+        return None
+    with _lock:
+        if _TITLE_ASSETS is None:
+            loaded = {}
+            raw = _read_json(TITLE_ASSETS_PATH, {})
+            if isinstance(raw, dict):
+                for s_key, files in raw.items():
+                    if isinstance(files, dict):
+                        decoded_files = {}
+                        for f_name, b64 in files.items():
+                            if isinstance(b64, str):
+                                try:
+                                    decoded_files[f_name] = base64.b64decode(b64)
+                                except Exception:
+                                    pass
+                        loaded[s_key] = decoded_files
+            _TITLE_ASSETS = loaded
+        bucket = _TITLE_ASSETS.get(slug)
+        return bucket.get(asset) if isinstance(bucket, dict) else None
+
+
+def _clean_product_id(pid):
+    return _clean_str(pid, 64).strip("{}").lower()
+
+
+def _find_catalog(title_id=0, product_id=""):
+    try:
+        tid = int(title_id or 0)
+    except Exception:
+        tid = 0
+    pid = _clean_product_id(product_id)
+    for entry in TITLE_CATALOG:
+        if tid and entry["titleId"] == tid:
+            return entry
+        if pid and entry["productId"].lower() == pid:
+            return entry
+    return None
+
+
+def _find_catalog_by_game(game_id, name):
+    try:
+        tid = int(game_id or 0)
+    except Exception:
+        tid = 0
+    norm_name = _clean_str(name, 120).lower()
+    for entry in TITLE_CATALOG:
+        if tid and entry["titleId"] == tid:
+            return entry
+        if norm_name and norm_name in entry["aliases"]:
+            return entry
+    return None
+
+
+def _resolve_cid_for_user(user_str):
+    cid = _clean_cid(user_str)
+    if cid:
+        return cid
+    uname = _clean_username(user_str)
+    if not uname:
+        return None
+    with _lock:
+        mapping = _read_json(USER_CIDS_PATH, {})
+        if not isinstance(mapping, dict):
+            return None
+        return _clean_cid(mapping.get(uname))
+
+
+def _remember_user_cid(username, cid):
+    clean_cid = _clean_cid(cid)
+    uname = _clean_username(username)
+    if not clean_cid or not uname:
+        return
+    with _lock:
+        mapping = _read_json(USER_CIDS_PATH, {})
+        if not isinstance(mapping, dict):
+            mapping = {}
+        if mapping.get(uname) != clean_cid:
+            mapping[uname] = clean_cid
+            _atomic_write_json(USER_CIDS_PATH, mapping)
+    _drain_pending_sync(uname, clean_cid)
+
+
+def _drain_pending_sync(uname, cid):
+    path = os.path.join(PENDING_SYNC_DIR, f"{uname}.json")
+    if not os.path.isfile(path):
+        return
+    data = _read_json(path, None)
+    _safe_remove(path)
+    if not isinstance(data, dict):
+        return
+    entries = data.get("entries")
+    if isinstance(entries, dict):
+        for item in entries.values():
+            if isinstance(item, dict):
+                _apply_game_unlocks(
+                    cid,
+                    item.get("titleId", 0),
+                    item.get("productId", ""),
+                    item.get("keys") or [],
+                    _clean_url(item.get("baseUrl")) or PUBLIC_BASE_URL,
+                )
+    elif isinstance(data.get("keys"), list):
+        _apply_game_unlocks(
+            cid,
+            data.get("titleId", 0),
+            data.get("productId", ""),
+            data.get("keys") or [],
+            _clean_url(data.get("baseUrl")) or PUBLIC_BASE_URL,
+        )
+
+
+def _apply_game_unlocks(cid, title_id, product_id, keys, base_url):
+    entry = _find_catalog(title_id=title_id, product_id=product_id)
+    if not entry:
+        return None
+    base = (_clean_url(base_url) or PUBLIC_BASE_URL).rstrip("/")
+    tid = entry["titleId"]
+    slug = entry["slug"]
+    catalog_keys = {a["key"] for a in entry["achievements"]}
+    incoming = {k.strip() for k in (keys or []) if isinstance(k, str) and k.strip() in catalog_keys}
+
+    ach_path = os.path.join(ACHIEVEMENTS_DIR, f"{cid}_{tid}.json")
+    existing_list = _read_json(ach_path, [])
+    existing_by_key = {}
+    if isinstance(existing_list, list):
+        for ea in existing_list:
+            if isinstance(ea, dict) and ea.get("key"):
+                existing_by_key[ea["key"]] = ea
+
+    now_iso = _now_iso()
+    cleaned = []
+    earned_count = 0
+    total_gs = 0
+    possible_gs = 0
+
+    for ach in entry["achievements"]:
+        key = ach["key"]
+        prev = existing_by_key.get(key) or {}
+        was_earned = bool(prev.get("isEarned", False))
+        is_earned = was_earned or (key in incoming)
+        gs = int(ach["gamerscore"])
+        possible_gs += gs
+        if is_earned:
+            earned_count += 1
+            total_gs += gs
+            earned_dt = _clean_str(prev.get("earnedDateTime"), 64) or now_iso
+            pic_url = f"{base}/title-art/{slug}/{ach['icon']}"
+        else:
+            earned_dt = ""
+            pic_url = f"{base}/title-art/{slug}/locked.png"
+
+        cleaned.append({
+            "key": key,
+            "name": ach["name"],
+            "description": ach["description"],
+            "howToEarn": ach["description"],
+            "gamerscore": gs,
+            "isEarned": is_earned,
+            "earnedDateTime": earned_dt,
+            "earnedOnline": is_earned,
+            "displayBeforeEarned": True,
+            "pictureUrl": pic_url,
+            "gameName": entry["name"],
+        })
+
+    _atomic_write_json(ach_path, cleaned)
+
+    games_path = os.path.join(GAMES_DIR, f"{cid}.json")
+    existing_games = _read_json(games_path, [])
+    if not isinstance(existing_games, list):
+        existing_games = []
+
+    aliases = set(entry["aliases"])
+    filtered = []
+    prev_lp = ""
+    for g in existing_games:
+        if not isinstance(g, dict):
+            continue
+        gid = 0
+        try:
+            gid = int(g.get("id", 0))
+        except Exception:
+            pass
+        gname = _clean_str(g.get("name"), 120).lower()
+        if gid == tid or (gname and gname in aliases):
+            lp = _clean_str(g.get("lastPlayed"), 64)
+            if lp and lp > prev_lp:
+                prev_lp = lp
+            continue
+        filtered.append(g)
+
+    last_played = now_iso if now_iso >= prev_lp else prev_lp
+    merged_game = {
+        "id": tid,
+        "name": entry["name"],
+        "type": 0,
+        "imageUrl": f"{base}/title-art/{slug}/box.png",
+        "gameUrl": entry.get("gameUrl") or "https://store.live.net.co/games",
+        "lastPlayed": last_played,
+        "achievementsEarned": earned_count,
+        "totalAchievements": len(cleaned),
+        "gamerscore": total_gs,
+        "totalPossibleGamerscore": possible_gs,
+    }
+    filtered.insert(0, merged_game)
+    _atomic_write_json(games_path, filtered[:MAX_GAMES])
+
+    return {
+        "ok": True,
+        "cid": cid,
+        "titleId": tid,
+        "achievementsEarned": earned_count,
+        "totalAchievements": len(cleaned),
+        "gamerscore": total_gs,
+        "totalPossibleGamerscore": possible_gs,
+    }
+
+
+def sync_game_unlocks(user_str, title_id, product_id, keys, base_url):
+    entry = _find_catalog(title_id=title_id, product_id=product_id)
+    if not entry:
+        return None, "Unknown game"
+    base = (_clean_url(base_url) or PUBLIC_BASE_URL).rstrip("/")
+    catalog_keys = {a["key"] for a in entry["achievements"]}
+    valid_keys = sorted({k.strip() for k in (keys or []) if isinstance(k, str) and k.strip() in catalog_keys})
+
+    cid = _resolve_cid_for_user(user_str)
+    if cid:
+        return _apply_game_unlocks(cid, entry["titleId"], entry["productId"], valid_keys, base), None
+
+    uname = _clean_username(user_str)
+    if not uname:
+        return None, "Invalid username or CID"
+
+    path = os.path.join(PENDING_SYNC_DIR, f"{uname}.json")
+    with _lock:
+        saved = _read_json(path, {})
+        if not isinstance(saved, dict):
+            saved = {}
+        entries = saved.get("entries")
+        if not isinstance(entries, dict):
+            entries = {}
+        tid_str = str(entry["titleId"])
+        prev_item = entries.get(tid_str) if isinstance(entries.get(tid_str), dict) else {}
+        merged_keys = sorted(set(prev_item.get("keys") or []) | set(valid_keys))
+        entries[tid_str] = {
+            "titleId": entry["titleId"],
+            "productId": entry["productId"],
+            "keys": merged_keys,
+            "baseUrl": base,
+            "updatedAt": _now_iso(),
+        }
+        _atomic_write_json(path, {"entries": entries})
+
+    return {
+        "ok": True,
+        "queued": True,
+        "titleId": entry["titleId"],
+        "keysCount": len(merged_keys),
+    }, None
+
+
 def verify_owner_profile(cid, headers):
     cid = _clean_cid(cid)
     if not cid:
@@ -321,7 +618,16 @@ def verify_owner_profile(cid, headers):
             del _owner_cache[k]
         cached = _owner_cache.get((token_hash, cid))
         if cached and cached[1] > now:
-            return True, cached[0]
+            cached_user = cached[0]
+            cached_hit = True
+        else:
+            cached_user = ""
+            cached_hit = False
+
+    if cached_hit:
+        if cached_user:
+            _remember_user_cid(cached_user, cid)
+        return True, cached_user
 
     st, data = _http_json(
         ONELIVE_ME_URL,
@@ -342,6 +648,8 @@ def verify_owner_profile(cid, headers):
 
     with _lock:
         _owner_cache[(token_hash, cid)] = (username, now + OWNER_CACHE_TTL)
+    if username:
+        _remember_user_cid(username, cid)
     return True, username
 
 
@@ -379,6 +687,8 @@ def create_web_session(cid, username, sub=""):
             "expiresAt": time.time() + SESSION_TTL,
         },
     )
+    if clean_cid and clean_user:
+        _remember_user_cid(clean_user, clean_cid)
     return token
 
 
@@ -828,34 +1138,62 @@ def update_games_data(cid, payload):
     path = os.path.join(GAMES_DIR, f"{cid}.json")
     existing_list = _read_json(path, [])
     existing_by_id = {}
+    existing_by_name = {}
     if isinstance(existing_list, list):
         for eg in existing_list:
-            if isinstance(eg, dict) and eg.get("id"):
-                try:
-                    existing_by_id[int(eg["id"])] = eg
-                except Exception:
-                    pass
+            if not isinstance(eg, dict):
+                continue
+            try:
+                eg_id = int(eg.get("id", 0))
+            except Exception:
+                eg_id = 0
+            if eg_id > 0:
+                existing_by_id[eg_id] = eg
+            eg_name = _clean_str(eg.get("name"), 120).lower()
+            if eg_name:
+                existing_by_name[eg_name] = eg
 
     cleaned = []
     seen = set()
     for raw in payload["games"][:MAX_GAMES]:
         g = _sanitize_game(raw)
-        if g and g["id"] not in seen:
-            prev = existing_by_id.get(g["id"])
-            if prev:
-                if g["gamerscore"] == 0 and g["totalAchievements"] == 0:
-                    g["achievementsEarned"] = max(0, int(prev.get("achievementsEarned") or 0))
-                    g["totalAchievements"] = max(0, int(prev.get("totalAchievements") or 0))
-                    g["gamerscore"] = max(0, int(prev.get("gamerscore") or 0))
-                    g["totalPossibleGamerscore"] = max(0, int(prev.get("totalPossibleGamerscore") or 0))
-                prev_lp = _clean_str(prev.get("lastPlayed"), 64)
-                if prev_lp and prev_lp > g["lastPlayed"]:
-                    g["lastPlayed"] = prev_lp
-                if not g["imageUrl"] and prev.get("imageUrl"):
-                    g["imageUrl"] = _clean_url(prev.get("imageUrl"))
-            seen.add(g["id"])
-            cleaned.append(g)
-    _atomic_write_json(path, cleaned)
+        if not g:
+            continue
+        catalog = _find_catalog_by_game(g["id"], g["name"])
+        if catalog:
+            g["id"] = catalog["titleId"]
+            g["name"] = catalog["name"]
+            if not g["imageUrl"]:
+                g["imageUrl"] = f"{PUBLIC_BASE_URL}/title-art/{catalog['slug']}/box.png"
+        if g["id"] in seen:
+            continue
+        prev = existing_by_id.get(g["id"]) or existing_by_name.get(g["name"].lower())
+        if prev:
+            if g["gamerscore"] == 0 and g["totalAchievements"] == 0:
+                g["achievementsEarned"] = max(0, int(prev.get("achievementsEarned") or 0))
+                g["totalAchievements"] = max(0, int(prev.get("totalAchievements") or 0))
+                g["gamerscore"] = max(0, int(prev.get("gamerscore") or 0))
+                g["totalPossibleGamerscore"] = max(0, int(prev.get("totalPossibleGamerscore") or 0))
+            prev_lp = _clean_str(prev.get("lastPlayed"), 64)
+            if prev_lp and prev_lp > g["lastPlayed"]:
+                g["lastPlayed"] = prev_lp
+            if not g["imageUrl"] and prev.get("imageUrl"):
+                g["imageUrl"] = _clean_url(prev.get("imageUrl"))
+        seen.add(g["id"])
+        cleaned.append(g)
+
+    if isinstance(existing_list, list):
+        for eg in existing_list:
+            if not isinstance(eg, dict):
+                continue
+            g = _sanitize_game(eg)
+            if not g or g["id"] in seen:
+                continue
+            if g["totalAchievements"] > 0 or g["achievementsEarned"] > 0:
+                seen.add(g["id"])
+                cleaned.append(g)
+
+    _atomic_write_json(path, cleaned[:MAX_GAMES])
     return get_games_data(cid)
 
 
@@ -1026,10 +1364,39 @@ if HAS_FLASK:
         return jsonify({
             "ok": True,
             "service": "games-backend",
-            "version": 7,
+            "version": 8,
             "oneLiveConfigured": _oauth_enabled(),
             "sonaAppId": SONA_APP_ID,
         })
+
+    @bp.route("/title-art/<slug>/<asset>", methods=["GET"])
+    def title_art_route(slug, asset):
+        data = _get_title_asset(slug, asset)
+        if data is None:
+            return jsonify({"error": "Not found"}), 404
+        resp = make_response(data)
+        resp.headers["Content-Type"] = "image/png"
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+    @bp.route("/game-sync/unlock", methods=["POST", "OPTIONS"])
+    def game_sync_unlock_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Invalid JSON"}), 400
+        base_url = _infer_base_url(request.headers, "") or PUBLIC_BASE_URL
+        result, err = sync_game_unlocks(
+            payload.get("user", ""),
+            payload.get("titleId", 0),
+            payload.get("productId", ""),
+            payload.get("keys") or [],
+            base_url,
+        )
+        if err:
+            return jsonify({"error": err}), 400
+        return jsonify(result)
 
     @bp.route("/store/games", methods=["GET"])
     def store_games_route():
@@ -1356,7 +1723,38 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8") if os.path.isfile(full) else self._send_json(200, {"ok": True})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 7, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 8, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+
+        m = re.match(r"^/title-art/([^/]+)/([^/]+)$", path)
+        if m and method == "GET":
+            data = _get_title_asset(urllib.parse.unquote(m.group(1)), urllib.parse.unquote(m.group(2)))
+            if data is None:
+                return self._send_json(404, {"error": "Not found"})
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if path == "/game-sync/unlock" and method == "POST":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+            except Exception:
+                return self._send_json(400, {"error": "Invalid JSON"})
+            if not isinstance(payload, dict):
+                return self._send_json(400, {"error": "Invalid JSON"})
+            base_url = _infer_base_url(hdrs, "") or PUBLIC_BASE_URL
+            result, err = sync_game_unlocks(
+                payload.get("user", ""),
+                payload.get("titleId", 0),
+                payload.get("productId", ""),
+                payload.get("keys") or [],
+                base_url,
+            )
+            return self._send_json(400, {"error": err}) if err else self._send_json(200, result)
 
         if path == "/store/games" and method == "GET":
             return self._send_json(200, {"games": get_live_store_games()})
