@@ -859,9 +859,101 @@ def _read_avatar_manifest_bytes(user_str, requested_gt=""):
     return None
 
 
+_MALE_FIGURE_GUID = bytes.fromhex("0000000200000001c1c8f109a19cb2e0")
+_FEMALE_FIGURE_GUID = bytes.fromhex("0000000200010002c1c8f109a19cb2e0")
+
+_MALE_DEFAULT_ITEMS = (
+    (0x0020, bytes.fromhex("0000002000310001c1c8f109a19cb2e0"), 0),
+    (0x0010, bytes.fromhex("0000001000900001c1c8f109a19cb2e0"), 0),
+    (0x0008, bytes.fromhex("0000000800480001c1c8f109a19cb2e0"), 4287944212),
+    (0x0004, bytes.fromhex("0000000401c10003c1c8f109a19cb2e0"), 0),
+)
+
+_FEMALE_DEFAULT_ITEMS = (
+    (0x0020, bytes.fromhex("0000002000fe0002c1c8f109a19cb2e0"), 0),
+    (0x0010, bytes.fromhex("00000010015b0002c1c8f109a19cb2e0"), 0),
+    (0x0008, bytes.fromhex("0000000801140002c1c8f109a19cb2e0"), 0),
+    (0x0004, bytes.fromhex("0000000402210003c1c8f109a19cb2e0"), 0),
+)
+
+
+def _is_zero_guid(buf, off):
+    return all(buf[off + i] == 0 for i in range(16))
+
+
+def _is_custom_sona_guid(buf, off):
+    return (not _is_zero_guid(buf, off)) and ((buf[off + 8] & 0xC0) == 0x80)
+
+
+def _sanitize_manifest_bytes(raw):
+    if not raw or len(raw) != 1000:
+        return None
+    if raw[0:4] != b"\x00\x00\x00\x00":
+        return None
+
+    buf = bytearray(raw)
+    buf[909:1000] = b"\x00" * 91
+
+    fig_a = bytes(buf[288:304])
+    gender = 1 if fig_a == _MALE_FIGURE_GUID else (2 if fig_a == _FEMALE_FIGURE_GUID else 0)
+
+    worn_off = 352
+    worn_count = 13
+    req_off = 768
+    req_count = 4
+    slot_size = 32
+
+    write_idx = 0
+    for i in range(worn_count):
+        src_off = worn_off + i * slot_size
+        if _is_zero_guid(buf, src_off) or _is_custom_sona_guid(buf, src_off):
+            continue
+        dst_off = worn_off + write_idx * slot_size
+        if dst_off != src_off:
+            buf[dst_off:dst_off + slot_size] = buf[src_off:src_off + slot_size]
+        write_idx += 1
+
+    for i in range(write_idx, worn_count):
+        off = worn_off + i * slot_size
+        buf[off:off + slot_size] = b"\x00" * slot_size
+
+    if gender in (1, 2):
+        defaults = _MALE_DEFAULT_ITEMS if gender == 1 else _FEMALE_DEFAULT_ITEMS
+        covered_mask = 0
+        for i in range(write_idx):
+            off = worn_off + i * slot_size
+            mask = (buf[off + 16] << 8) | buf[off + 17]
+            if mask != 0:
+                covered_mask |= mask
+            else:
+                covered_mask |= int.from_bytes(buf[off:off + 4], "big")
+
+        for def_mask, def_guid, def_tail in defaults:
+            if (covered_mask & def_mask) != 0 or write_idx >= worn_count:
+                continue
+            off = worn_off + write_idx * slot_size
+            buf[off:off + 16] = def_guid
+            buf[off + 16:off + 18] = def_mask.to_bytes(2, "big")
+            buf[off + 18:off + 20] = b"\x00\x00"
+            buf[off + 20:off + 24] = b"\x00\x00\x00\x00"
+            buf[off + 24:off + 28] = b"\x00\x00\x00\x00"
+            buf[off + 28:off + 32] = def_tail.to_bytes(4, "big")
+            covered_mask |= def_mask
+            write_idx += 1
+
+        for s in range(req_count):
+            off = req_off + s * slot_size
+            slot_gender = buf[off + 7] & 0x0F
+            wrong_gender = (slot_gender in (1, 2)) and (slot_gender != gender)
+            if _is_custom_sona_guid(buf, off) or wrong_gender:
+                buf[off:off + 16] = defaults[s][1]
+
+    return bytes(buf)
+
+
 def build_xbl_avatar_manifests_xml(user_str, requested_gt=""):
     gt = _clean_str(requested_gt, 64) or _clean_str(user_str, 64) or "player"
-    raw = _read_avatar_manifest_bytes(user_str, requested_gt)
+    raw = _sanitize_manifest_bytes(_read_avatar_manifest_bytes(user_str, requested_gt))
     if not raw:
         return (
             '<?xml version="1.0" encoding="utf-8"?>'
@@ -1986,7 +2078,7 @@ if HAS_FLASK:
         return jsonify({
             "ok": True,
             "service": "games-backend",
-            "version": 12,
+            "version": 13,
             "oneLiveConfigured": _oauth_enabled(),
             "sonaAppId": SONA_APP_ID,
         })
@@ -2079,6 +2171,19 @@ if HAS_FLASK:
             return "", 204
         _record_xbl_debug("POST", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "gameresult")
         resp = make_response(b'<GameResultResponse xmlns="http://schemas.datacontract.org/2004/07/Wgx.Services.Gds.BusinessObjects"/>')
+        resp.headers["Content-Type"] = "application/xml; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @bp.route("/xbl/avatar", methods=["GET", "OPTIONS"])
+    @bp.route("/xbl/avatar/", methods=["GET", "OPTIONS"])
+    def xbl_global_avatar_route():
+        if request.method == "OPTIONS":
+            return "", 204
+        gt = request.args.get("gt", "") or request.args.get("gamertag", "") or request.args.get("gamertags", "")
+        body, byte_len = build_xbl_avatar_manifests_xml(gt, gt)
+        _record_xbl_debug("GET", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, gt or "unknown", f"global_avatar gt={gt} bytes={byte_len}")
+        resp = make_response(body)
         resp.headers["Content-Type"] = "application/xml; charset=utf-8"
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -2535,7 +2640,13 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8") if os.path.isfile(full) else self._send_json(200, {"ok": True})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 12, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 13, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+
+        if path == "/xbl/avatar" and method == "GET":
+            gt = (query.get("gt") or query.get("gamertag") or query.get("gamertags") or [""])[0]
+            body, byte_len = build_xbl_avatar_manifests_xml(gt, gt)
+            _record_xbl_debug(method, path, parsed.query, 200, gt or "unknown", f"global_avatar gt={gt} bytes={byte_len}")
+            return self._send_bytes(200, body, "application/xml; charset=utf-8")
 
         if path == "/xbl/debug" and method == "GET":
             with _lock:
