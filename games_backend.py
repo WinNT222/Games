@@ -2,6 +2,7 @@
 """Backend for WP8.1 Xbox Games Hub (Railway standalone or Flask Blueprint)."""
 
 import base64
+import game_feed
 import hashlib
 import html as html_lib
 import json
@@ -2078,10 +2079,24 @@ if HAS_FLASK:
         return jsonify({
             "ok": True,
             "service": "games-backend",
-            "version": 13,
+            "version": 14,
+            "gameFeed": game_feed.enabled(),
             "oneLiveConfigured": _oauth_enabled(),
             "sonaAppId": SONA_APP_ID,
         })
+
+    @bp.route("/game-feed", methods=["GET"])
+    def game_feed_page():
+        resp = make_response(game_feed.PAGE)
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Frame-Options"] = "DENY"
+        return resp
+
+    @bp.route("/me/game-feed", methods=["GET", "POST"])
+    def game_feed_review():
+        raw = request.stream.read(1025) if request.method == "POST" else b""
+        code, body = game_feed.review(DATA_DIR, get_web_session(request.headers), request.method, raw)
+        return jsonify(body), code, {"Cache-Control": "no-store"}
 
     @bp.route("/xbl/debug", methods=["GET"])
     def xbl_debug_route():
@@ -2146,6 +2161,8 @@ if HAS_FLASK:
         base_url = _infer_base_url(request.headers, "") or PUBLIC_BASE_URL
         xml_bytes = request.get_data(cache=False, as_text=False)
         resp_body, summary = handle_xbl_grant_achievements(user, xml_bytes, base_url)
+        if summary != "bad_xml":
+            game_feed.stage(DATA_DIR, _resolve_cid_for_user, _find_catalog, user, "GrantAchievements", xml_bytes)
         _record_xbl_debug("POST", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, summary)
         resp = make_response(resp_body)
         resp.headers["Content-Type"] = "application/xml; charset=utf-8"
@@ -2169,6 +2186,12 @@ if HAS_FLASK:
     def xbl_game_result_route(user):
         if request.method == "OPTIONS":
             return "", 204
+        if game_feed.enabled():
+            try:
+                raw = request.stream.read(65537)
+            except Exception:
+                raw = b""
+            game_feed.stage(DATA_DIR, _resolve_cid_for_user, _find_catalog, user, "GameResult", raw)
         _record_xbl_debug("POST", request.path, request.query_string.decode("utf-8", errors="ignore"), 200, user, "gameresult")
         resp = make_response(b'<GameResultResponse xmlns="http://schemas.datacontract.org/2004/07/Wgx.Services.Gds.BusinessObjects"/>')
         resp.headers["Content-Type"] = "application/xml; charset=utf-8"
@@ -2608,6 +2631,8 @@ class _FallbackHandler(BaseHTTPRequestHandler):
 
     def _send_bytes(self, code, data, content_type):
         self.send_response(code)
+        if data is game_feed.PAGE:
+            self.send_header("X-Frame-Options", "DENY")
         self._cors()
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
@@ -2640,7 +2665,15 @@ class _FallbackHandler(BaseHTTPRequestHandler):
             return self._send_bytes(200, open(full, "rb").read(), "text/html; charset=utf-8") if os.path.isfile(full) else self._send_json(200, {"ok": True})
 
         if path == "/health" and method == "GET":
-            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 13, "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+            return self._send_json(200, {"ok": True, "service": "games-backend", "version": 14, "gameFeed": game_feed.enabled(), "oneLiveConfigured": _oauth_enabled(), "sonaAppId": SONA_APP_ID})
+
+        if path == "/game-feed" and method == "GET":
+            return self._send_bytes(200, game_feed.PAGE, "text/html; charset=utf-8")
+
+        if path == "/me/game-feed" and method in ("GET", "POST"):
+            raw = self._read_body() if method == "POST" else b""
+            code, body = game_feed.review(DATA_DIR, get_web_session(hdrs), method, raw)
+            return self._send_json(code, body)
 
         if path == "/xbl/avatar" and method == "GET":
             gt = (query.get("gt") or query.get("gamertag") or query.get("gamertags") or [""])[0]
@@ -2679,7 +2712,10 @@ class _FallbackHandler(BaseHTTPRequestHandler):
                 _record_xbl_debug(method, path, parsed.query, 200, xuser, "saml_assertion")
                 return self._send_bytes(200, body, "application/soap+xml; charset=utf-8")
             if sub == "gds/GrantAchievements" and method == "POST":
-                resp_body, summary = handle_xbl_grant_achievements(xuser, self._read_body(), base_url)
+                raw = self._read_body()
+                resp_body, summary = handle_xbl_grant_achievements(xuser, raw, base_url)
+                if summary != "bad_xml":
+                    game_feed.stage(DATA_DIR, _resolve_cid_for_user, _find_catalog, xuser, "GrantAchievements", raw)
                 _record_xbl_debug(method, path, parsed.query, 200, xuser, summary)
                 return self._send_bytes(200, resp_body, "application/xml; charset=utf-8")
             if sub == "gds/achievements" and method == "GET":
@@ -2688,6 +2724,8 @@ class _FallbackHandler(BaseHTTPRequestHandler):
                 _record_xbl_debug(method, path, parsed.query, 200, xuser, f"gameId={gid}")
                 return self._send_bytes(200, resp_body, "application/xml; charset=utf-8")
             if sub == "gds/GameResult" and method == "POST":
+                if game_feed.enabled():
+                    game_feed.stage(DATA_DIR, _resolve_cid_for_user, _find_catalog, xuser, "GameResult", self._read_body())
                 _record_xbl_debug(method, path, parsed.query, 200, xuser, "gameresult")
                 return self._send_bytes(200, b'<GameResultResponse xmlns="http://schemas.datacontract.org/2004/07/Wgx.Services.Gds.BusinessObjects"/>', "application/xml; charset=utf-8")
             if sub in ("avatar", "avatar/GetManifest") and method == "GET":
