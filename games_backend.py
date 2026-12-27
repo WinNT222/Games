@@ -2079,7 +2079,7 @@ if HAS_FLASK:
         return jsonify({
             "ok": True,
             "service": "games-backend",
-            "version": 14,
+            "version": 15,
             "gameFeed": game_feed.enabled(),
             "oneLiveConfigured": _oauth_enabled(),
             "sonaAppId": SONA_APP_ID,
@@ -2597,6 +2597,8 @@ if HAS_FLASK:
         return jsonify({"tiles": get_spotlight_tiles()})
 
     app = Flask(__name__)
+    from snapshot_store import install as install_snapshot_store
+    install_snapshot_store(app)
     app.register_blueprint(bp)
 
     @app.route("/", methods=["GET"])
